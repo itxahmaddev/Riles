@@ -1,19 +1,24 @@
 //! Application state and everything the user can do with it. Drawing lives in `views`.
 
-use crate::selection::Selection;
+pub mod pane;
+
+use crate::settings::{Layout, Settings, ThemeChoice};
+use crate::shell::{Drive, IconStore};
 use crate::tasks::{Message, Operation, Tasks};
-use crate::{input, views};
-use eframe::egui;
+use crate::{input, theme, views};
+use eframe::egui::{self, ViewportCommand};
+pub use pane::Pane;
 use riles_core::{Entry, SortKey};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
 const RESULT_REFRESH: Duration = Duration::from_millis(200);
+const TYPE_AHEAD_PAUSE: Duration = Duration::from_millis(1000);
 const MAX_RESULTS: usize = 50_000;
 const MAX_OPEN_AT_ONCE: usize = 15;
+const MAX_CLOSED_TABS: usize = 20;
 
 /// Something the user asked for. Views only collect these; `RilesApp::apply` carries them out.
 pub enum Action {
@@ -33,26 +38,72 @@ pub enum Action {
     ContextSelect(usize),
     ClearSelection,
     SelectAll,
+    InvertSelection,
     MoveCursor {
         to: Cursor,
         extend: bool,
     },
+    TypeAhead(String),
     Open,
+    OpenPath(PathBuf),
+    OpenRecycleBin,
     OpenLocation,
+    /// A file clicked in one of the left columns: go there and select it.
+    Reveal(PathBuf),
     AskRename,
     AskNewFolder,
+    AskNewFile,
+    Properties,
+    /// Delete, after asking if the settings say so.
     Trash,
     Copy,
     Cut,
     Paste,
+    PasteIntoSelection,
     /// Ctrl+V, with the text that is on the system clipboard.
     PasteShortcut(String),
+    CopyPath,
     Sort(SortKey),
+    SortDirection(bool),
+    SetLayout(Layout),
+    IconSize(i8),
     ToggleHidden,
+    ToggleSidebar,
+    ToggleToolbar,
+    ToggleInfoPane,
+    ToggleDualPane,
+    ToggleFilter,
+    ToggleTheme,
+    ToggleFullScreen,
+    CloseActivePane,
+    FocusOtherPane,
+    FocusPane(usize),
     SearchEdited,
     SearchNow,
     StopSearch,
     ClearSearch,
+    EditPath,
+    FocusSearch,
+    CommandPalette,
+    /// Back to the breadcrumbs.
+    CloseOmnibar,
+    NewTab,
+    NewTabAt(PathBuf),
+    OpenInOtherPane(PathBuf),
+    CloseTab(usize),
+    CloseCurrentTab,
+    CloseOtherTabs(usize),
+    CloseAllTabs,
+    ReopenTab,
+    DuplicateTab,
+    SelectTab(usize),
+    CycleTab(isize),
+    NewWindow,
+    OpenSettings,
+    OpenTerminal,
+    Pin(PathBuf),
+    Unpin(PathBuf),
+    ToggleSection(&'static str),
     Run(Operation),
     DismissError,
 }
@@ -61,12 +112,26 @@ pub enum Action {
 pub enum Cursor {
     Up,
     Down,
+    Left,
+    Right,
     First,
     Last,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPage {
+    General,
+    Appearance,
+    FilesFolders,
+    About,
+}
+
 pub enum Dialog {
     NewFolder {
+        name: String,
+        fresh: bool,
+    },
+    NewFile {
         name: String,
         fresh: bool,
     },
@@ -75,6 +140,17 @@ pub enum Dialog {
         name: String,
         fresh: bool,
     },
+    ConfirmDelete(Vec<PathBuf>),
+    Properties(Entry),
+    Settings(SettingsPage),
+}
+
+/// What the address bar is showing.
+pub enum Omnibar {
+    Crumbs,
+    Path { fresh: bool },
+    Search { fresh: bool },
+    Command { text: String, fresh: bool },
 }
 
 struct Clipboard {
@@ -89,276 +165,270 @@ impl Clipboard {
     }
 }
 
-pub struct Search {
-    id: u64,
-    cancel: Arc<AtomicBool>,
-    pub running: bool,
-    query: String,
+pub struct Tab {
+    /// Keeps widget state (scrolling, column widths) with its tab.
+    pub id: u64,
+    pub panes: Vec<Pane>,
+    pub focused: usize,
+}
+
+impl Tab {
+    pub fn title(&self) -> String {
+        pane::title(&self.panes[self.focused].current)
+    }
 }
 
 pub struct RilesApp {
     ctx: egui::Context,
     tasks: Tasks,
 
-    pub current: PathBuf,
-    pub back: Vec<PathBuf>,
-    pub forward: Vec<PathBuf>,
-    pub path_text: String,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    closed: Vec<Vec<PathBuf>>,
 
-    /// The folder's items, or the search results while searching.
-    pub entries: Vec<Entry>,
-    /// Indices into `entries` of the rows shown, top to bottom.
-    pub visible: Vec<usize>,
-    pub selection: Selection,
-    pub sort_key: SortKey,
-    pub ascending: bool,
-    pub show_hidden: bool,
-
-    /// Identifies the newest listing or search; answers to older ones are ignored.
-    request_id: u64,
-    listing_id: u64,
-    pub loading: bool,
-    pub list_error: Option<String>,
-
-    pub search_text: String,
-    pub search: Option<Search>,
-    search_due: Option<Instant>,
-    results_changed: Option<Instant>,
+    pub settings: Settings,
+    saved_settings: Settings,
+    settings_file: Option<PathBuf>,
+    applied_theme: Option<ThemeChoice>,
 
     clipboard: Option<Clipboard>,
     pub pending_operations: usize,
     pub dialog: Option<Dialog>,
+    pub omnibar: Omnibar,
     pub error: Option<String>,
 
-    pub places: Vec<(&'static str, PathBuf)>,
-    pub drives: Vec<PathBuf>,
+    pub drives: Vec<Drive>,
+    pub wsl: Vec<String>,
+    pub cloud: Vec<(&'static str, PathBuf)>,
+    pub recent: Vec<Entry>,
+    pub icons: IconStore,
+    /// The file in the details pane and, once read, the start of its text.
+    pub preview: Option<(PathBuf, Option<String>)>,
 
-    /// Items to select once they show up in a listing.
-    select_when_listed: Vec<PathBuf>,
-    pub scroll_to_row: Option<usize>,
-    pub scroll_to_top: bool,
+    typed: (String, Instant),
 }
 
-fn places() -> Vec<(&'static str, PathBuf)> {
+/// Cloud storage folders that exist on this machine.
+fn cloud_folders() -> Vec<(&'static str, PathBuf)> {
+    let home = dirs::home_dir().unwrap_or_default();
     [
-        ("Home", dirs::home_dir()),
-        ("Desktop", dirs::desktop_dir()),
-        ("Documents", dirs::document_dir()),
-        ("Downloads", dirs::download_dir()),
-        ("Pictures", dirs::picture_dir()),
+        ("OneDrive", std::env::var_os("OneDrive").map(PathBuf::from)),
+        ("iCloud Drive", Some(home.join("iCloudDrive"))),
+        ("Google Drive", Some(home.join("Google Drive"))),
+        ("Dropbox", Some(home.join("Dropbox"))),
     ]
     .into_iter()
-    .filter_map(|(name, path)| Some((name, path?)))
+    .filter_map(|(name, path)| Some((name, path.filter(|p| p.is_dir())?)))
     .collect()
 }
 
-/// Turns path box text into a path. Relative paths start at `current`.
-fn typed_path(current: &Path, text: &str) -> Option<PathBuf> {
-    let text = text.trim().trim_matches('"');
-    if text.is_empty() {
-        return None;
-    }
-    // "C:" alone means "the current folder on C", which is never what the user wants here.
-    let path = if cfg!(windows) && text.len() == 2 && text.ends_with(':') {
-        PathBuf::from(format!("{text}\\"))
-    } else {
-        current.join(text)
-    };
-    Some(std::path::absolute(&path).unwrap_or(path))
+fn default_pinned() -> Vec<PathBuf> {
+    [
+        dirs::desktop_dir(),
+        dirs::download_dir(),
+        dirs::document_dir(),
+        dirs::picture_dir(),
+        dirs::audio_dir(),
+        dirs::video_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 impl RilesApp {
     pub fn new(ctx: egui::Context, start: PathBuf) -> Self {
-        // Otherwise clicks on a file name would select its text instead of the row.
-        ctx.all_styles_mut(|style| style.interaction.selectable_labels = false);
+        theme::install(&ctx);
         let tasks = Tasks::new(ctx.clone());
         tasks.find_drives();
-        let mut app = Self {
+        tasks.find_recent();
+        tasks.find_wsl();
+        let settings = Settings::default();
+        let first = Tab {
+            id: tasks.next_id(),
+            panes: vec![Pane::new(start, settings.layout, false, &tasks)],
+            focused: 0,
+        };
+        Self {
+            icons: IconStore::new(ctx.clone()),
             ctx,
             tasks,
-            path_text: start.display().to_string(),
-            current: start,
-            back: Vec::new(),
-            forward: Vec::new(),
-            entries: Vec::new(),
-            visible: Vec::new(),
-            selection: Selection::default(),
-            sort_key: SortKey::Name,
-            ascending: true,
-            show_hidden: false,
-            request_id: 0,
-            listing_id: 0,
-            loading: false,
-            list_error: None,
-            search_text: String::new(),
-            search: None,
-            search_due: None,
-            results_changed: None,
+            tabs: vec![first],
+            active: 0,
+            closed: Vec::new(),
+            saved_settings: settings.clone(),
+            settings,
+            settings_file: None,
+            applied_theme: None,
             clipboard: None,
             pending_operations: 0,
             dialog: None,
+            omnibar: Omnibar::Crumbs,
             error: None,
-            places: places(),
             drives: Vec::new(),
-            select_when_listed: Vec::new(),
-            scroll_to_row: None,
-            scroll_to_top: false,
-        };
-        app.reload();
-        app
+            wsl: Vec::new(),
+            cloud: cloud_folders(),
+            recent: Vec::new(),
+            preview: None,
+            typed: (String::new(), Instant::now()),
+        }
     }
 
-    pub fn entry(&self, row: usize) -> &Entry {
-        &self.entries[self.visible[row]]
+    /// Reads the preferences from `file` and writes later changes back to it.
+    pub fn use_settings_file(&mut self, file: PathBuf) {
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            self.settings = Settings::parse(&text);
+        }
+        self.saved_settings = self.settings.clone();
+        self.settings_file = Some(file);
+        let (layout, show_hidden) = (self.settings.layout, self.settings.show_hidden);
+        for pane in self.tabs.iter_mut().flat_map(|tab| &mut tab.panes) {
+            pane.show_hidden = show_hidden;
+            pane.set_layout(layout, &self.tasks);
+        }
+    }
+
+    fn save_settings(&mut self) {
+        // Not while dragging, which changes the sidebar width every frame.
+        if self.settings == self.saved_settings || self.ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        self.saved_settings = self.settings.clone();
+        let Some(file) = &self.settings_file else {
+            return;
+        };
+        let written = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(file, self.settings.to_text()));
+        if let Err(error) = written {
+            self.error = Some(format!("Could not save the settings: {error}"));
+        }
+    }
+
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub fn pane(&self) -> &Pane {
+        let tab = self.tab();
+        &tab.panes[tab.focused]
+    }
+
+    pub fn pane_mut(&mut self) -> &mut Pane {
+        let tab = &mut self.tabs[self.active];
+        &mut tab.panes[tab.focused]
+    }
+
+    /// The focused pane together with the workers, which its methods need.
+    fn focused(&mut self) -> (&mut Pane, &Tasks) {
+        let tab = &mut self.tabs[self.active];
+        (&mut tab.panes[tab.focused], &self.tasks)
+    }
+
+    pub fn pinned(&self) -> Vec<PathBuf> {
+        self.settings.pinned.clone().unwrap_or_else(default_pinned)
     }
 
     pub fn can_paste(&self) -> bool {
         self.clipboard.is_some()
     }
 
-    /// The selected items in the order shown.
-    pub fn selected(&self) -> impl Iterator<Item = &Entry> {
-        self.visible
-            .iter()
-            .map(|&i| &self.entries[i])
-            .filter(|entry| self.selection.contains(&entry.path))
+    pub fn is_cut(&self, path: &Path) -> bool {
+        self.clipboard
+            .as_ref()
+            .is_some_and(|c| c.cut && c.paths.iter().any(|p| p == path))
     }
 
-    fn selected_paths(&self) -> Vec<PathBuf> {
-        self.selected().map(|entry| entry.path.clone()).collect()
-    }
-
-    /// Recomputes the shown rows. Hidden items that are not shown cannot stay selected.
-    fn update_visible(&mut self) {
-        self.visible = (0..self.entries.len())
-            .filter(|&i| self.show_hidden || !self.entries[i].is_hidden)
-            .collect();
-        let shown: std::collections::HashSet<&Path> = self
-            .visible
-            .iter()
-            .map(|&i| self.entries[i].path.as_path())
-            .collect();
-        self.selection.retain(|path| shown.contains(path));
-    }
-
-    fn sort(&mut self) {
-        riles_core::sort_entries(&mut self.entries, self.sort_key, self.ascending);
-        self.update_visible();
-    }
-
-    fn next_id(&mut self) -> u64 {
-        self.request_id += 1;
-        self.request_id
-    }
-
-    /// Lists the current folder again, keeping what is on screen until the answer arrives.
-    fn reload(&mut self) {
-        self.listing_id = self.next_id();
-        self.loading = true;
-        self.tasks.list(
-            self.listing_id,
-            self.current.clone(),
-            (self.sort_key, self.ascending),
-        );
-    }
-
-    /// Shows `folder` without touching the history.
-    fn show_folder(&mut self, folder: PathBuf) {
-        self.end_search();
-        self.search_text.clear();
-        self.path_text = folder.display().to_string();
-        self.current = folder;
-        self.entries.clear();
-        self.visible.clear();
-        self.selection.clear();
-        self.select_when_listed.clear();
-        self.list_error = None;
-        self.scroll_to_row = None;
-        self.scroll_to_top = true;
-        self.reload();
-    }
-
-    fn navigate(&mut self, folder: PathBuf) {
-        if folder == self.current {
-            self.refresh();
-            return;
+    /// The name as shown, which may leave out the extension.
+    pub fn display_name<'a>(&self, entry: &'a Entry) -> &'a str {
+        if self.settings.show_extensions || entry.is_dir {
+            return &entry.name;
         }
-        self.back.push(self.current.clone());
-        self.forward.clear();
-        self.show_folder(folder);
+        Path::new(&entry.name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&entry.name)
     }
 
-    fn go_up(&mut self) {
-        if let Some(parent) = self.current.parent().map(Path::to_path_buf) {
-            let child = self.current.clone();
-            self.navigate(parent);
-            self.select_when_listed = vec![child];
-        }
+    fn new_pane(&self, folder: PathBuf) -> Pane {
+        Pane::new(
+            folder,
+            self.settings.layout,
+            self.settings.show_hidden,
+            &self.tasks,
+        )
     }
 
-    fn end_search(&mut self) {
-        if let Some(search) = self.search.take() {
-            search.cancel.store(true, Ordering::Relaxed);
-        }
-        self.search_due = None;
-        self.results_changed = None;
-    }
-
-    fn start_search(&mut self) {
-        let query = self.search_text.trim().to_owned();
-        if query.is_empty() {
-            self.leave_search();
-            return;
-        }
-        self.end_search();
-        // A listing that is still on its way must not replace the results.
-        self.listing_id = self.next_id();
-        self.loading = false;
-        self.list_error = None;
-        self.entries.clear();
-        self.visible.clear();
-        self.selection.clear();
-        self.scroll_to_top = true;
-        let id = self.next_id();
-        let cancel = self.tasks.search(id, self.current.clone(), query.clone());
-        self.search = Some(Search {
-            id,
-            cancel,
-            running: true,
-            query,
+    fn add_tab(&mut self, folders: Vec<PathBuf>) {
+        let panes = folders.into_iter().map(|f| self.new_pane(f)).collect();
+        self.tabs.push(Tab {
+            id: self.tasks.next_id(),
+            panes,
+            focused: 0,
         });
+        self.select_tab(self.tabs.len() - 1);
     }
 
-    /// Goes back from search results to the folder.
-    fn leave_search(&mut self) {
-        let was_searching = self.search.is_some();
-        self.end_search();
-        if was_searching {
-            self.entries.clear();
-            self.visible.clear();
-            self.selection.clear();
-            self.scroll_to_top = true;
-            self.reload();
+    fn select_tab(&mut self, index: usize) {
+        if index < self.tabs.len() {
+            self.active = index;
+            self.omnibar = Omnibar::Crumbs;
         }
     }
 
-    fn refresh(&mut self) {
+    fn remember_closed(&mut self, tab: Tab) {
+        let mut folders = Vec::new();
+        for mut pane in tab.panes {
+            pane.end_search();
+            folders.push(pane.current);
+        }
+        self.closed.push(folders);
+        if self.closed.len() > MAX_CLOSED_TABS {
+            self.closed.remove(0);
+        }
+    }
+
+    /// Closing the last tab closes the window.
+    fn close_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.len() == 1 {
+            self.ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        let tab = self.tabs.remove(index);
+        self.remember_closed(tab);
+        if self.active > index || self.active == self.tabs.len() {
+            self.active -= 1;
+        }
+        self.omnibar = Omnibar::Crumbs;
+    }
+
+    fn refresh_all(&mut self) {
         self.tasks.find_drives();
-        if self.search.is_some() {
-            self.start_search();
-        } else {
-            self.list_error = None;
-            self.reload();
-        }
+        self.tasks.find_recent();
+        self.icons.refresh();
+        self.preview = None;
+        {
+            let (pane, tasks) = self.focused();
+            pane.refresh(tasks)
+        };
     }
 
     fn open_selected(&mut self) {
         let items: Vec<(PathBuf, bool)> = self
+            .pane()
             .selected()
             .map(|entry| (entry.path.clone(), entry.is_dir))
             .collect();
         if let [(folder, true)] = items.as_slice() {
-            self.navigate(folder.clone());
+            let folder = folder.clone();
+            {
+                let (pane, tasks) = self.focused();
+                pane.navigate(folder, tasks)
+            };
             return;
         }
         let files: Vec<_> = items.into_iter().filter(|(_, is_dir)| !is_dir).collect();
@@ -379,7 +449,7 @@ impl RilesApp {
     }
 
     fn copy(&mut self, cut: bool) {
-        let paths = self.selected_paths();
+        let paths = self.pane().selected_paths();
         if paths.is_empty() {
             return;
         }
@@ -389,12 +459,14 @@ impl RilesApp {
         self.clipboard = Some(clipboard);
     }
 
-    fn paste(&mut self) {
+    fn paste_into(&mut self, folder: PathBuf) {
+        if pane::is_home(&folder) {
+            return;
+        }
         let Some(clipboard) = &self.clipboard else {
             return;
         };
         let sources = clipboard.paths.clone();
-        let folder = self.current.clone();
         if clipboard.cut {
             self.clipboard = None;
             self.run(Operation::Move { sources, folder });
@@ -404,84 +476,132 @@ impl RilesApp {
     }
 
     fn move_cursor(&mut self, to: Cursor, extend: bool) {
-        let Some(last) = self.visible.len().checked_sub(1) else {
+        let tab = &mut self.tabs[self.active];
+        let pane = &mut tab.panes[tab.focused];
+        let Some(last) = pane.visible.len().checked_sub(1) else {
             return;
         };
-        let lead = self
-            .selection
-            .lead()
-            .and_then(|lead| (0..=last).find(|&row| self.entry(row).path == lead));
-        let row = match (to, lead) {
-            (Cursor::First, _) | (Cursor::Down | Cursor::Up, None) => 0,
-            (Cursor::Last, _) => last,
-            (Cursor::Down, Some(row)) => (row + 1).min(last),
-            (Cursor::Up, Some(row)) => row.saturating_sub(1),
+        let stride = pane.stride.get().max(1);
+        // How far each arrow jumps depends on how the layout arranges the items.
+        let step = match (pane.layout, to) {
+            (Layout::Grid, Cursor::Up | Cursor::Down) => stride,
+            (Layout::Grid, _) => 1,
+            (Layout::List, Cursor::Left | Cursor::Right) => stride,
+            (Layout::Columns, Cursor::Left) => {
+                if pane.can_go_up() {
+                    pane.go_up(&self.tasks);
+                }
+                return;
+            }
+            (Layout::Columns, Cursor::Right) => {
+                if pane.selected().next().is_some_and(|e| e.is_dir) {
+                    self.open_selected();
+                }
+                return;
+            }
+            (_, Cursor::Left | Cursor::Right) => return,
+            _ => 1,
         };
-        self.click(row, false, extend);
-        self.scroll_to_row = Some(row);
+        let row = match (to, pane.lead_row()) {
+            (Cursor::First, _) => 0,
+            (Cursor::Last, _) => last,
+            (_, None) => 0,
+            (Cursor::Down | Cursor::Right, Some(row)) => (row + step).min(last),
+            (Cursor::Up | Cursor::Left, Some(row)) => row.saturating_sub(step),
+        };
+        pane.click(row, false, extend);
+        pane.scroll_to_row = Some(row);
     }
 
-    fn click(&mut self, row: usize, ctrl: bool, shift: bool) {
-        let rows: Vec<&Path> = self
-            .visible
-            .iter()
-            .map(|&i| self.entries[i].path.as_path())
-            .collect();
-        self.selection.click(&rows, row, ctrl, shift);
+    fn type_ahead(&mut self, text: &str) {
+        if self.typed.1.elapsed() > TYPE_AHEAD_PAUSE {
+            self.typed.0.clear();
+        }
+        self.typed.0.push_str(text);
+        self.typed.1 = Instant::now();
+        let prefix = self.typed.0.clone();
+        self.pane_mut().type_ahead(&prefix);
     }
 
     pub fn apply(&mut self, action: Action) {
         match action {
-            Action::Navigate(folder) => self.navigate(folder),
+            Action::Navigate(folder) => {
+                self.omnibar = Omnibar::Crumbs;
+                {
+                    let (pane, tasks) = self.focused();
+                    pane.navigate(folder, tasks)
+                };
+            }
             Action::Back => {
-                if let Some(folder) = self.back.pop() {
-                    self.forward.push(self.current.clone());
-                    self.show_folder(folder);
-                }
+                let (pane, tasks) = self.focused();
+                pane.travel(true, tasks)
             }
             Action::Forward => {
-                if let Some(folder) = self.forward.pop() {
-                    self.back.push(self.current.clone());
-                    self.show_folder(folder);
-                }
+                let (pane, tasks) = self.focused();
+                pane.travel(false, tasks)
             }
-            Action::Up => self.go_up(),
-            Action::Refresh => self.refresh(),
+            Action::Up => {
+                let (pane, tasks) = self.focused();
+                pane.go_up(tasks)
+            }
+            Action::Refresh => self.refresh_all(),
             Action::GoToTypedPath => {
-                if let Some(folder) = typed_path(&self.current, &self.path_text) {
-                    self.navigate(folder);
-                }
-                self.path_text = self.current.display().to_string();
-            }
-            Action::Click { row, ctrl, shift } => self.click(row, ctrl, shift),
-            Action::ContextSelect(row) => {
-                if !self.selection.contains(&self.entry(row).path) {
-                    self.click(row, false, false);
-                }
-            }
-            Action::ClearSelection => self.selection.clear(),
-            Action::SelectAll => {
-                let all: Vec<_> = (0..self.visible.len())
-                    .map(|row| self.entry(row).path.clone())
-                    .collect();
-                self.selection.set(all);
-            }
-            Action::MoveCursor { to, extend } => self.move_cursor(to, extend),
-            Action::Open => self.open_selected(),
-            Action::OpenLocation => {
-                let first = self.selected().next().map(|entry| entry.path.clone());
-                if let Some(path) = first
-                    && let Some(parent) = path.parent()
-                {
-                    self.apply(Action::ClearSearch);
-                    if parent != self.current {
-                        self.navigate(parent.to_path_buf());
+                let pane = self.pane();
+                if let Some(folder) = pane::typed_path(&pane.current, &pane.path_text) {
+                    // A path to a file opens it.
+                    if folder.is_file() {
+                        self.tasks.open(folder);
+                    } else {
+                        {
+                            let (pane, tasks) = self.focused();
+                            pane.navigate(folder, tasks)
+                        };
                     }
-                    self.select_when_listed = vec![path];
+                }
+                let pane = self.pane_mut();
+                pane.path_text = pane::display_path(&pane.current);
+                self.omnibar = Omnibar::Crumbs;
+            }
+            Action::Click { row, ctrl, shift } => self.pane_mut().click(row, ctrl, shift),
+            Action::ContextSelect(row) => {
+                let pane = self.pane_mut();
+                if !pane.selection.contains(&pane.entry(row).path) {
+                    pane.click(row, false, false);
+                }
+            }
+            Action::ClearSelection => self.pane_mut().selection.clear(),
+            Action::SelectAll => self.pane_mut().select_all(),
+            Action::InvertSelection => self.pane_mut().invert_selection(),
+            Action::MoveCursor { to, extend } => self.move_cursor(to, extend),
+            Action::TypeAhead(text) => self.type_ahead(&text),
+            Action::Open => self.open_selected(),
+            Action::OpenPath(path) => self.tasks.open(path),
+            Action::OpenRecycleBin => self.tasks.open_recycle_bin(),
+            Action::OpenLocation => {
+                let first = self.pane().selected().next().map(|e| e.path.clone());
+                if let Some(path) = first {
+                    self.apply(Action::ClearSearch);
+                    self.apply(Action::Reveal(path));
+                }
+            }
+            Action::Reveal(path) => {
+                if let Some(parent) = path.parent() {
+                    let (pane, tasks) = self.focused();
+                    if parent == pane.current {
+                        pane.select_when_listed = vec![path.clone()];
+                        pane.select_listed();
+                        if pane.loading {
+                            pane.select_when_listed = vec![path];
+                        }
+                    } else {
+                        pane.navigate(parent.to_path_buf(), tasks);
+                        pane.select_when_listed = vec![path];
+                    }
                 }
             }
             Action::AskRename => {
                 let first = self
+                    .pane()
                     .selected()
                     .next()
                     .map(|entry| (entry.path.clone(), entry.name.clone()));
@@ -494,20 +614,43 @@ impl RilesApp {
                 }
             }
             Action::AskNewFolder => {
-                self.dialog = Some(Dialog::NewFolder {
-                    name: "New folder".to_owned(),
-                    fresh: true,
-                });
+                if !self.pane().is_home() {
+                    self.dialog = Some(Dialog::NewFolder {
+                        name: "New folder".to_owned(),
+                        fresh: true,
+                    });
+                }
+            }
+            Action::AskNewFile => {
+                if !self.pane().is_home() {
+                    self.dialog = Some(Dialog::NewFile {
+                        name: "New Text Document.txt".to_owned(),
+                        fresh: true,
+                    });
+                }
+            }
+            Action::Properties => {
+                let entry = self.pane().selected().next().cloned();
+                self.dialog = entry.map(Dialog::Properties);
             }
             Action::Trash => {
-                let paths = self.selected_paths();
-                if !paths.is_empty() {
+                let paths = self.pane().selected_paths();
+                if paths.is_empty() {
+                } else if self.settings.confirm_delete {
+                    self.dialog = Some(Dialog::ConfirmDelete(paths));
+                } else {
                     self.run(Operation::Trash(paths));
                 }
             }
             Action::Copy => self.copy(false),
             Action::Cut => self.copy(true),
-            Action::Paste => self.paste(),
+            Action::Paste => self.paste_into(self.pane().current.clone()),
+            Action::PasteIntoSelection => {
+                let folder = self.pane().selected().find(|e| e.is_dir);
+                if let Some(folder) = folder.map(|e| e.path.clone()) {
+                    self.paste_into(folder);
+                }
+            }
             Action::PasteShortcut(text) => {
                 // If something else was copied since, pasting our files would be a surprise.
                 let ours = self
@@ -515,43 +658,228 @@ impl RilesApp {
                     .as_ref()
                     .is_some_and(|c| c.as_text().trim_end() == text.trim_end());
                 if ours {
-                    self.paste();
+                    self.apply(Action::Paste);
+                }
+            }
+            Action::CopyPath => {
+                let pane = self.pane();
+                let mut paths = pane.selected_paths();
+                if paths.is_empty() && !pane.is_home() {
+                    paths.push(pane.current.clone());
+                }
+                if !paths.is_empty() {
+                    let clipboard = Clipboard { paths, cut: false };
+                    self.ctx.copy_text(clipboard.as_text());
                 }
             }
             Action::Sort(key) => {
-                self.ascending = self.sort_key != key || !self.ascending;
-                self.sort_key = key;
-                self.sort();
+                let pane = self.pane_mut();
+                pane.ascending = pane.sort_key != key || !pane.ascending;
+                pane.sort_key = key;
+                pane.sort();
+            }
+            Action::SortDirection(ascending) => {
+                let pane = self.pane_mut();
+                pane.ascending = ascending;
+                pane.sort();
+            }
+            Action::SetLayout(layout) => {
+                self.settings.layout = layout;
+                let tab = &mut self.tabs[self.active];
+                tab.panes[tab.focused].set_layout(layout, &self.tasks);
+            }
+            Action::IconSize(change) => {
+                let size = self.settings.icon_size.saturating_add_signed(change);
+                self.settings.icon_size = size.min(4);
             }
             Action::ToggleHidden => {
-                self.show_hidden = !self.show_hidden;
-                self.update_visible();
+                self.settings.show_hidden = !self.settings.show_hidden;
+                let show = self.settings.show_hidden;
+                for pane in self.tabs.iter_mut().flat_map(|tab| &mut tab.panes) {
+                    pane.show_hidden = show;
+                    pane.update_visible();
+                }
             }
-            Action::SearchEdited => self.search_due = Some(Instant::now() + SEARCH_DELAY),
+            Action::ToggleSidebar => self.settings.show_sidebar ^= true,
+            Action::ToggleToolbar => self.settings.show_toolbar ^= true,
+            Action::ToggleInfoPane => self.settings.show_info_pane ^= true,
+            Action::ToggleDualPane => {
+                if self.tab().panes.len() > 1 {
+                    self.apply(Action::CloseActivePane);
+                } else {
+                    let folder = self.pane().current.clone();
+                    let pane = self.new_pane(folder);
+                    let tab = &mut self.tabs[self.active];
+                    tab.panes.push(pane);
+                    tab.focused = 1;
+                }
+            }
+            Action::CloseActivePane => {
+                let tab = &mut self.tabs[self.active];
+                if tab.panes.len() > 1 {
+                    tab.panes.remove(tab.focused).end_search();
+                    tab.focused = 0;
+                }
+            }
+            Action::FocusOtherPane => {
+                let tab = &mut self.tabs[self.active];
+                tab.focused = (tab.focused + 1) % tab.panes.len();
+                self.omnibar = Omnibar::Crumbs;
+            }
+            Action::FocusPane(index) => {
+                let tab = &mut self.tabs[self.active];
+                if index < tab.panes.len() {
+                    tab.focused = index;
+                }
+            }
+            Action::ToggleFilter => {
+                let pane = self.pane_mut();
+                pane.filter = match pane.filter {
+                    Some(_) => None,
+                    None => Some(String::new()),
+                };
+                pane.update_visible();
+            }
+            Action::ToggleTheme => {
+                self.settings.theme = if self.ctx.global_style().visuals.dark_mode {
+                    ThemeChoice::Light
+                } else {
+                    ThemeChoice::Dark
+                };
+            }
+            Action::ToggleFullScreen => {
+                let full = self.ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                self.ctx
+                    .send_viewport_cmd(ViewportCommand::Fullscreen(!full));
+            }
+            Action::SearchEdited => {
+                self.pane_mut().search_due = Some(Instant::now() + SEARCH_DELAY);
+            }
             Action::SearchNow => {
-                self.search_due = None;
-                let same = self
+                let tab = &mut self.tabs[self.active];
+                let pane = &mut tab.panes[tab.focused];
+                pane.search_due = None;
+                let same = pane
                     .search
                     .as_ref()
-                    .is_some_and(|s| s.query == self.search_text.trim());
+                    .is_some_and(|s| s.query == pane.search_text.trim());
                 if !same {
-                    self.start_search();
+                    pane.start_search(&self.tasks);
                 }
             }
             Action::StopSearch => {
-                if let Some(search) = &mut self.search {
+                let pane = self.pane_mut();
+                if let Some(search) = &mut pane.search {
                     search.cancel.store(true, Ordering::Relaxed);
                     search.running = false;
-                    self.sort();
+                    pane.sort();
                 }
             }
             Action::ClearSearch => {
-                self.search_text.clear();
-                self.leave_search();
+                self.omnibar = Omnibar::Crumbs;
+                let tab = &mut self.tabs[self.active];
+                let pane = &mut tab.panes[tab.focused];
+                pane.search_text.clear();
+                pane.leave_search(&self.tasks);
+            }
+            Action::EditPath => {
+                let pane = self.pane_mut();
+                pane.path_text = pane::display_path(&pane.current);
+                self.omnibar = Omnibar::Path { fresh: true };
+            }
+            Action::FocusSearch => self.omnibar = Omnibar::Search { fresh: true },
+            Action::CommandPalette => {
+                self.omnibar = Omnibar::Command {
+                    text: String::new(),
+                    fresh: true,
+                };
+            }
+            Action::CloseOmnibar => self.omnibar = Omnibar::Crumbs,
+            Action::NewTab => self.add_tab(vec![pane::home()]),
+            Action::NewTabAt(folder) => self.add_tab(vec![folder]),
+            Action::OpenInOtherPane(folder) => {
+                if self.tab().panes.len() == 1 {
+                    self.apply(Action::ToggleDualPane);
+                } else {
+                    self.apply(Action::FocusOtherPane);
+                }
+                {
+                    let (pane, tasks) = self.focused();
+                    pane.navigate(folder, tasks)
+                };
+            }
+            Action::CloseTab(index) => self.close_tab(index),
+            Action::CloseCurrentTab => self.close_tab(self.active),
+            Action::CloseOtherTabs(keep) => {
+                if keep < self.tabs.len() {
+                    let kept = self.tabs.remove(keep);
+                    for tab in std::mem::take(&mut self.tabs) {
+                        self.remember_closed(tab);
+                    }
+                    self.tabs.push(kept);
+                    self.select_tab(0);
+                }
+            }
+            Action::CloseAllTabs => self.ctx.send_viewport_cmd(ViewportCommand::Close),
+            Action::ReopenTab => {
+                if let Some(folders) = self.closed.pop() {
+                    self.add_tab(folders);
+                }
+            }
+            Action::DuplicateTab => {
+                let folders = self.tab().panes.iter().map(|p| p.current.clone()).collect();
+                self.add_tab(folders);
+            }
+            Action::SelectTab(index) => self.select_tab(index),
+            Action::CycleTab(step) => {
+                let count = self.tabs.len() as isize;
+                self.select_tab((self.active as isize + step).rem_euclid(count) as usize);
+            }
+            Action::NewWindow => {
+                let mut arguments = Vec::new();
+                if !self.pane().is_home() {
+                    arguments.push(self.pane().current.clone());
+                }
+                let started = std::env::current_exe()
+                    .and_then(|exe| std::process::Command::new(exe).args(arguments).spawn());
+                if let Err(error) = started {
+                    self.error = Some(format!("Cannot open a new window: {error}"));
+                }
+            }
+            Action::OpenSettings => {
+                self.dialog = Some(Dialog::Settings(SettingsPage::General));
+            }
+            Action::OpenTerminal => {
+                if !self.pane().is_home() {
+                    self.tasks.open_terminal(self.pane().current.clone());
+                }
+            }
+            Action::Pin(folder) => {
+                let mut pinned = self.pinned();
+                if !pinned.contains(&folder) {
+                    pinned.push(folder);
+                }
+                self.settings.pinned = Some(pinned);
+            }
+            Action::Unpin(folder) => {
+                let mut pinned = self.pinned();
+                pinned.retain(|p| *p != folder);
+                self.settings.pinned = Some(pinned);
+            }
+            Action::ToggleSection(name) => {
+                let collapsed = &mut self.settings.collapsed;
+                match collapsed.iter().position(|c| c == name) {
+                    Some(index) => drop(collapsed.remove(index)),
+                    None => collapsed.push(name.to_owned()),
+                }
             }
             Action::Run(operation) => {
                 // The result should be visible, so leave the search results first.
-                if matches!(operation, Operation::NewFolder { .. }) && self.search.is_some() {
+                if matches!(
+                    operation,
+                    Operation::NewFolder { .. } | Operation::NewFile { .. }
+                ) && self.pane().search.is_some()
+                {
                     self.apply(Action::ClearSearch);
                 }
                 self.run(operation);
@@ -560,57 +888,84 @@ impl RilesApp {
         }
     }
 
+    fn panes_mut(&mut self) -> impl Iterator<Item = &mut Pane> {
+        self.tabs.iter_mut().flat_map(|tab| &mut tab.panes)
+    }
+
     fn handle(&mut self, message: Message) {
         match message {
+            // Answers for folders the user has already left match no pane.
             Message::Listed {
                 id,
                 sorted_by,
                 result,
-            } if id == self.listing_id => {
-                self.loading = false;
+            } => {
+                let Some(pane) = self.panes_mut().find(|p| p.listing_id == id) else {
+                    return;
+                };
+                pane.loading = false;
                 match result {
                     Ok(entries) => {
-                        self.list_error = None;
-                        self.entries = entries;
-                        if sorted_by == (self.sort_key, self.ascending) {
-                            self.update_visible();
+                        pane.list_error = None;
+                        pane.entries = entries;
+                        if sorted_by == (pane.sort_key, pane.ascending) {
+                            pane.update_visible();
                         } else {
-                            self.sort();
+                            pane.sort();
                         }
-                        self.select_listed();
+                        pane.select_listed();
                     }
                     Err(error) => {
-                        self.entries.clear();
-                        self.update_visible();
-                        self.list_error = Some(format!("Cannot open this folder: {error}"));
+                        pane.entries.clear();
+                        pane.update_visible();
+                        pane.list_error = Some(format!("Cannot open this folder: {error}"));
+                    }
+                }
+            }
+            Message::ColumnListed { folder, entries } => {
+                for pane in self.panes_mut() {
+                    if pane.column_ancestors().contains(&folder) {
+                        let mut entries = entries.clone();
+                        riles_core::sort_entries(&mut entries, pane.sort_key, pane.ascending);
+                        pane.columns.insert(folder.clone(), entries);
                     }
                 }
             }
             Message::Found { id, batch } => {
-                if let Some(search) = &mut self.search
-                    && search.id == id
-                    && search.running
-                {
-                    self.entries.extend(batch);
-                    self.results_changed.get_or_insert_with(Instant::now);
-                    if self.entries.len() >= MAX_RESULTS {
+                let mut too_many = false;
+                for pane in self.panes_mut() {
+                    let Some(search) = &mut pane.search else {
+                        continue;
+                    };
+                    if search.id != id || !search.running {
+                        continue;
+                    }
+                    pane.entries.extend(batch);
+                    pane.results_changed.get_or_insert_with(Instant::now);
+                    if pane.entries.len() >= MAX_RESULTS {
                         search.cancel.store(true, Ordering::Relaxed);
                         search.running = false;
-                        self.error = Some(format!(
-                            "Search stopped at {MAX_RESULTS} results. Type more to narrow it."
-                        ));
-                        self.sort();
+                        too_many = true;
+                        pane.sort();
                     }
+                    break;
+                }
+                if too_many {
+                    self.error = Some(format!(
+                        "Search stopped at {MAX_RESULTS} results. Type more to narrow it."
+                    ));
                 }
             }
             Message::SearchDone { id } => {
-                if let Some(search) = &mut self.search
-                    && search.id == id
-                    && search.running
-                {
-                    search.running = false;
-                    self.results_changed = None;
-                    self.sort();
+                for pane in self.panes_mut() {
+                    if let Some(search) = &mut pane.search
+                        && search.id == id
+                        && search.running
+                    {
+                        search.running = false;
+                        pane.results_changed = None;
+                        pane.sort();
+                    }
                 }
             }
             Message::OperationDone {
@@ -622,35 +977,61 @@ impl RilesApp {
                 if !errors.is_empty() {
                     self.error = Some(errors.join("; "));
                 }
-                if self.search.is_some() {
-                    self.start_search();
-                } else {
-                    if folder.as_ref() == Some(&self.current) && !created.is_empty() {
-                        self.select_when_listed = created;
+                self.icons.refresh();
+                self.preview = None;
+                let focused = (self.active, self.tab().focused);
+                for (t, tab) in self.tabs.iter_mut().enumerate() {
+                    for (p, pane) in tab.panes.iter_mut().enumerate() {
+                        // Other views may show the folder that changed.
+                        pane.columns.clear();
+                        if pane.search.is_some() {
+                            if (t, p) == focused {
+                                pane.start_search(&self.tasks);
+                            }
+                        } else {
+                            if folder.as_ref() == Some(&pane.current)
+                                && !created.is_empty()
+                                && (t, p) == focused
+                            {
+                                pane.select_when_listed.clone_from(&created);
+                            }
+                            pane.reload(&self.tasks);
+                        }
                     }
-                    self.reload();
                 }
             }
             Message::Drives(drives) => self.drives = drives,
+            Message::Wsl(wsl) => self.wsl = wsl,
+            Message::Recent(recent) => self.recent = recent,
+            Message::Preview { path, text } => {
+                if let Some((wanted, content)) = &mut self.preview
+                    && *wanted == path
+                {
+                    *content = text;
+                }
+            }
             Message::Error(error) => self.error = Some(error),
-            // An answer for a folder the user has already left.
-            Message::Listed { .. } => {}
         }
     }
 
-    fn select_listed(&mut self) {
-        let wanted = std::mem::take(&mut self.select_when_listed);
-        if wanted.is_empty() {
+    /// Asks for the text of the file the details pane shows.
+    fn update_preview(&mut self) {
+        if !self.settings.show_info_pane {
+            self.preview = None;
             return;
         }
-        let rows: Vec<usize> = (0..self.visible.len())
-            .filter(|&row| wanted.contains(&self.entry(row).path))
-            .collect();
-        if let Some(&first) = rows.first() {
-            let paths: Vec<_> = rows.iter().map(|&r| self.entry(r).path.clone()).collect();
-            self.selection.set(paths);
-            self.scroll_to_row = Some(first);
-            self.scroll_to_top = false;
+        let file = {
+            let mut selected = self.pane().selected();
+            match (selected.next(), selected.next()) {
+                (Some(entry), None) if !entry.is_dir => Some(entry.path.clone()),
+                _ => None,
+            }
+        };
+        if file.as_ref() != self.preview.as_ref().map(|(path, _)| path) {
+            self.preview = file.map(|path| {
+                self.tasks.preview(path.clone());
+                (path, None)
+            });
         }
     }
 
@@ -663,27 +1044,44 @@ impl RilesApp {
             };
             self.handle(message);
         }
+        self.icons.poll(&self.ctx);
         let now = Instant::now();
-        if let Some(due) = self.search_due {
-            if now >= due {
-                self.search_due = None;
-                self.start_search();
-            } else {
-                self.ctx.request_repaint_after(due - now);
+        let mut wake: Option<Duration> = None;
+        for tab in &mut self.tabs {
+            for pane in &mut tab.panes {
+                if let Some(due) = pane.search_due {
+                    if now >= due {
+                        pane.search_due = None;
+                        pane.start_search(&self.tasks);
+                    } else {
+                        wake = Some(wake.map_or(due - now, |w| w.min(due - now)));
+                    }
+                }
+                if let Some(changed) = pane.results_changed {
+                    let due = changed + RESULT_REFRESH;
+                    if now >= due {
+                        pane.results_changed = None;
+                        pane.sort();
+                    } else {
+                        wake = Some(wake.map_or(due - now, |w| w.min(due - now)));
+                    }
+                }
             }
         }
-        if let Some(changed) = self.results_changed {
-            if now >= changed + RESULT_REFRESH {
-                self.results_changed = None;
-                self.sort();
-            } else {
-                self.ctx
-                    .request_repaint_after(changed + RESULT_REFRESH - now);
-            }
+        if let Some(wake) = wake {
+            self.ctx.request_repaint_after(wake);
         }
     }
 
     pub fn draw(&mut self, ui: &mut egui::Ui) {
+        if self.applied_theme != Some(self.settings.theme) {
+            self.applied_theme = Some(self.settings.theme);
+            ui.ctx().set_theme(match self.settings.theme {
+                ThemeChoice::System => egui::ThemePreference::System,
+                ThemeChoice::Light => egui::ThemePreference::Light,
+                ThemeChoice::Dark => egui::ThemePreference::Dark,
+            });
+        }
         // Keys are read before any widget runs, while a text field that is about to lose focus
         // (on Enter or Escape) still has it.
         let mut actions = input::shortcuts(ui.ctx(), self.dialog.is_some());
@@ -692,12 +1090,15 @@ impl RilesApp {
             // Rows can change between actions, so ignore ones that no longer exist.
             let stale = matches!(
                 action,
-                Action::Click { row, .. } | Action::ContextSelect(row) if row >= self.visible.len()
+                Action::Click { row, .. } | Action::ContextSelect(row)
+                    if row >= self.pane().visible.len()
             );
             if !stale {
                 self.apply(action);
             }
         }
+        self.update_preview();
+        self.save_settings();
     }
 }
 
@@ -706,12 +1107,13 @@ impl eframe::App for RilesApp {
         self.update_state();
         // Closing in the middle of a copy would leave half-written files.
         if self.pending_operations > 0 && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.error = Some("Still working on files. Close again when it is done.".to_owned());
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        views::resize_borders(ui.ctx());
         self.draw(ui);
         // Actions applied during this frame show up in the next one.
         if ui.input(|i| !i.events.is_empty()) {

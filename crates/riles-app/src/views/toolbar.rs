@@ -1,92 +1,121 @@
+//! The command toolbar above the files.
+
+use super::menus;
+use super::widgets::{self, icon_button, menu_button, menu_check, menu_item};
 use crate::app::{Action, RilesApp};
-use eframe::egui::{self, Align, Key, Layout, Response, TextEdit, Vec2, vec2};
+use crate::settings::Layout;
+use crate::{icon_data, theme};
+use eframe::egui::{self, Align, Popup, vec2};
 
-const BUTTON_SIZE: Vec2 = vec2(28.0, 22.0);
+pub fn show(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    let colors = theme::colors(ui.visuals());
+    let frame =
+        widgets::card(colors.card, colors.stroke).inner_margin(egui::Margin::symmetric(6, 6));
+    frame.show(ui, |ui| {
+        let size = vec2(ui.available_width(), theme::TOOLBAR_HEIGHT - 14.0);
+        let layout = egui::Layout::left_to_right(Align::Center);
+        ui.allocate_ui_with_layout(size, layout, |ui| {
+            ui.set_min_size(size);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            commands(app, ui, actions);
+        });
+    });
+}
 
-pub fn show(app: &mut RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        let buttons = [
-            (
-                vec2(-1.0, 0.0),
-                "Back (Alt+Left)",
-                !app.back.is_empty(),
-                Action::Back,
-            ),
-            (
-                vec2(1.0, 0.0),
-                "Forward (Alt+Right)",
-                !app.forward.is_empty(),
-                Action::Forward,
-            ),
-            (
-                vec2(0.0, -1.0),
-                "Up (Backspace)",
-                app.current.parent().is_some(),
-                Action::Up,
-            ),
-        ];
-        for (direction, hint, enabled, action) in buttons {
-            if arrow_button(ui, direction, enabled)
-                .on_hover_text(hint)
-                .clicked()
-            {
-                actions.push(action);
-            }
+fn commands(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    let pane = app.pane();
+    let folder = !pane.is_home();
+    let selected = pane.selection.len();
+
+    ui.add_enabled_ui(folder, |ui| {
+        let new = menu_button(ui, &icon_data::NEW_ITEM, "New", "New item");
+        Popup::menu(&new).show(|ui| menus::new_menu(ui, actions));
+    });
+    ui.separator();
+    for (icon, hint, enabled, action) in [
+        (&icon_data::CUT, "Cut (Ctrl+X)", selected > 0, Action::Cut),
+        (
+            &icon_data::COPY,
+            "Copy (Ctrl+C)",
+            selected > 0,
+            Action::Copy,
+        ),
+        (
+            &icon_data::PASTE,
+            "Paste (Ctrl+V)",
+            folder && app.can_paste(),
+            Action::Paste,
+        ),
+        (
+            &icon_data::RENAME,
+            "Rename (F2)",
+            selected == 1,
+            Action::AskRename,
+        ),
+        (
+            &icon_data::DELETE,
+            "Delete (Del)",
+            selected > 0,
+            Action::Trash,
+        ),
+        (
+            &icon_data::PROPERTIES,
+            "Properties (Alt+Enter)",
+            selected == 1,
+            Action::Properties,
+        ),
+        (
+            &icon_data::OPENINTERMINAL,
+            "Open terminal (Ctrl+`)",
+            folder,
+            Action::OpenTerminal,
+        ),
+    ] {
+        if icon_button(ui, icon, hint, enabled).clicked() {
+            actions.push(action);
         }
-        let refresh = egui::Button::new("⟳").min_size(BUTTON_SIZE);
-        if ui.add(refresh).on_hover_text("Refresh (F5)").clicked() {
-            actions.push(Action::Refresh);
+    }
+
+    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+        let hint = "Details pane (Ctrl+Alt+I)";
+        if icon_button(ui, &icon_data::PANELRIGHT, hint, true).clicked() {
+            actions.push(Action::ToggleInfoPane);
         }
-
-        // Right to left, so the search box keeps its width and the path box takes the rest.
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if !app.search_text.is_empty() && ui.button("✖").on_hover_text("Clear search").clicked()
-            {
-                actions.push(Action::ClearSearch);
-            }
-            let search = ui.add(
-                TextEdit::singleline(&mut app.search_text)
-                    .hint_text("Search this folder")
-                    .desired_width(200.0),
-            );
-            if search.changed() {
-                actions.push(Action::SearchEdited);
-            }
-            if search.lost_focus() {
-                if ui.input(|i| i.key_pressed(Key::Enter)) {
-                    actions.push(Action::SearchNow);
-                } else if ui.input(|i| i.key_pressed(Key::Escape)) {
-                    actions.push(Action::ClearSearch);
+        let dual = "Dual pane (Ctrl+Shift+S)";
+        if icon_button(ui, &icon_data::OPENINPANEVERTICAL, dual, true).clicked() {
+            actions.push(Action::ToggleDualPane);
+        }
+        ui.add_enabled_ui(folder, |ui| {
+            let icon = match pane.layout {
+                Layout::Details => &icon_data::ICONLAYOUT_DETAILS,
+                Layout::List => &icon_data::ICONLAYOUT_LIST,
+                Layout::Grid => &icon_data::ICONLAYOUT_GRID,
+                Layout::Columns => &icon_data::ICONLAYOUT_COLUMNS,
+            };
+            let layout = menu_button(ui, icon, "", "Layout");
+            Popup::menu(&layout).show(|ui| menus::layout_menu(app, pane, ui, actions));
+            let sort = menu_button(ui, &icon_data::SORTING, "", "Sort");
+            Popup::menu(&sort).show(|ui| menus::sort_menu(pane, ui, actions));
+            let select = menu_button(ui, &icon_data::SELECTMODE, "", "Selection");
+            Popup::menu(&select).show(|ui| {
+                if menu_item(ui, "Select all", "Ctrl+A", true) {
+                    actions.push(Action::SelectAll);
                 }
-            }
-
-            let path = ui
-                .add(TextEdit::singleline(&mut app.path_text).desired_width(ui.available_width()));
-            if path.lost_focus() {
-                if ui.input(|i| i.key_pressed(Key::Enter)) {
-                    actions.push(Action::GoToTypedPath);
-                } else {
-                    app.path_text = app.current.display().to_string();
+                if menu_item(ui, "Invert selection", "", true) {
+                    actions.push(Action::InvertSelection);
                 }
+                if menu_item(ui, "Clear selection", "Esc", selected > 0) {
+                    actions.push(Action::ClearSelection);
+                }
+                ui.separator();
+                if menu_check(ui, app.settings.show_hidden, "Show hidden items", "Ctrl+H") {
+                    actions.push(Action::ToggleHidden);
+                }
+            });
+            let filter = "Filter (Ctrl+Shift+F)";
+            if icon_button(ui, &icon_data::FILTER, filter, true).clicked() {
+                actions.push(Action::ToggleFilter);
             }
         });
     });
-    ui.add_space(4.0);
-}
-
-/// A button with a painted arrow. Fonts draw some arrows as emoji and others as text.
-fn arrow_button(ui: &mut egui::Ui, direction: Vec2, enabled: bool) -> Response {
-    let button = egui::Button::new("").min_size(BUTTON_SIZE);
-    let response = ui.add_enabled(enabled, button);
-    let color = if enabled {
-        ui.visuals().text_color()
-    } else {
-        ui.visuals().weak_text_color().gamma_multiply(0.5)
-    };
-    let stroke = egui::Stroke::new(1.5, color);
-    let length = direction * 12.0;
-    ui.painter()
-        .arrow(response.rect.center() - length / 2.0, length, stroke);
-    response
 }

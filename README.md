@@ -10,22 +10,23 @@ Riles is a file manager for Windows, written in Rust with [egui](https://github.
 
 ## Features
 
-- Browse folders, with a drive sidebar
-- Go back, forward and up
+- Tabs, breadcrumb path bar, command palette and dual pane
+- Home page with quick access, drives and recent files
+- Details, List, Grid and Columns layouts, with a preview pane
 - Search the current folder and its subfolders
-- Sort by name, date modified, type or size, with folders first
-- Show or hide hidden files
-- Create folders and rename items
-- Copy, cut and paste; existing items are not overwritten
-- Delete to the Recycle Bin
+- Light and dark themes, saved settings
+- Create, rename, copy, cut, paste and delete to the Recycle Bin; existing items are not overwritten
 
 ## Keyboard shortcuts
 
 | Shortcut | Action |
 | --- | --- |
 | `Enter` | Open the selected item |
-| `Backspace` | Go up one folder |
-| `Alt` + `Left` / `Alt` + `Right` | Back / forward |
+| `Backspace` / `Alt` + `Left` | Back |
+| `Alt` + `Right` | Forward |
+| `Alt` + `Up` | Up one folder |
+| `Ctrl` + `L` | Edit the path |
+| `Ctrl` + `Shift` + `P` | Command palette |
 | `F2` | Rename |
 | `Delete` | Move to the Recycle Bin |
 | `Ctrl` + `C` / `X` / `V` | Copy / cut / paste |
@@ -53,20 +54,21 @@ The result is `target\release\riles.exe`.
 
 | Path | Contents |
 | --- | --- |
-| `crates/riles-core` | The engine: folder listing, sorting, search and file operations. No UI code. |
-| `crates/riles-app` | The egui desktop app; builds the `riles` binary. |
-| `assets` | Logo, icon and the script that generates them. |
+| `crates/riles-core` | Folder listing, sorting, search and file operations |
+| `crates/riles-app` | The egui desktop app; builds the `riles` binary |
+| `crates/riles-archive` | ZIP and 7z engine (not yet used by the app) |
+| `crates/riles-git` | Git engine (not yet used by the app) |
+| `crates/riles-data` | Tags, pins, recents and undo history (not yet used by the app) |
+| `assets` | Logo, icon and the script that generates them |
 
 ## Roadmap
 
-None of these are available yet:
+Riles does not yet have everything Files has. [docs/PARITY.md](docs/PARITY.md) lists features one by one (it predates the latest interface update). Still missing from the app:
 
-- [ ] Tabs
-- [ ] File previews
-- [ ] Tags
-- [ ] Archive support
-- [ ] Git integration
-- [ ] FTP
+- [ ] Archive, Git, tag and undo/redo support in the interface
+- [ ] Drag and drop, and file copy/paste with Explorer
+- [ ] Explorer context menus and Open/Save dialogs
+- [ ] FTP and cloud features
 
 ## Contributing
 
@@ -74,7 +76,7 @@ Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md
 
 ## Credits
 
-Riles is inspired by the [Files app](https://github.com/files-community/Files) (MIT). Riles is an independent project and is not affiliated with or endorsed by Files Community. The Riles icon is adapted from the Files icon; rights to that artwork remain with its owners.
+Riles is inspired by the [Files app](https://github.com/files-community/Files) (MIT). Riles is an independent project and is not affiliated with or endorsed by Files Community. The Riles icon is adapted from the Files icon; rights to that artwork remain with its owners. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for ported material.
 
 ## License
 

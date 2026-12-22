@@ -1,32 +1,38 @@
 use crate::app::{Action, RilesApp};
-use crate::format;
-use eframe::egui::{self, Align, Label, Layout};
+use crate::{format, theme};
+use eframe::egui::{self, Align, Label, Layout, RichText};
 
 pub fn show(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        let count = app.visible.len();
-        let noun = match (&app.search, count) {
-            (None, 1) => "item",
-            (None, _) => "items",
-            (Some(_), 1) => "result",
-            (Some(_), _) => "results",
-        };
-        ui.label(format!("{count} {noun}"));
-
-        if app.selection.len() > 0 {
-            ui.separator();
-            let size: u64 = app.selected().map(|entry| entry.size).sum();
-            let folders = app.selected().any(|entry| entry.is_dir);
-            let mut text = format!("{} selected", app.selection.len());
-            if !folders {
-                text = format!("{text} ({})", format::size(size));
-            }
-            ui.label(text);
+    let colors = theme::colors(ui.visuals());
+    let pane = app.pane();
+    let plain = |text: String| RichText::new(text).small().color(colors.text_secondary);
+    ui.horizontal_centered(|ui| {
+        ui.add_space(12.0);
+        if !pane.is_home() {
+            let count = pane.visible.len();
+            let noun = match (&pane.search, count) {
+                (None, 1) => "item",
+                (None, _) => "items",
+                (Some(_), 1) => "result",
+                (Some(_), _) => "results",
+            };
+            ui.label(plain(format!("{count} {noun}")));
         }
-        if app.search.as_ref().is_some_and(|search| search.running) {
+        let selected = pane.selection.len();
+        if selected > 0 {
+            ui.separator();
+            let noun = if selected == 1 { "item" } else { "items" };
+            let mut text = format!("{selected} {noun} selected");
+            if !pane.selected().any(|entry| entry.is_dir) {
+                let size: u64 = pane.selected().map(|entry| entry.size).sum();
+                text = format!("{text}  {}", format::size(size));
+            }
+            ui.label(plain(text));
+        }
+        if pane.search.as_ref().is_some_and(|search| search.running) {
             ui.separator();
             ui.spinner();
-            ui.label("Searching…");
+            ui.label(plain("Searching…".to_owned()));
             if ui.small_button("Stop").clicked() {
                 actions.push(Action::StopSearch);
             }
@@ -34,23 +40,18 @@ pub fn show(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if app.pending_operations > 0 {
             ui.separator();
             ui.spinner();
-            ui.label("Working on files…");
+            ui.label(plain("Working on files…".to_owned()));
         }
-
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let mut show_hidden = app.show_hidden;
-            if ui.checkbox(&mut show_hidden, "Hidden files").changed() {
-                actions.push(Action::ToggleHidden);
-            }
-            if let Some(error) = &app.error {
-                ui.separator();
+        if let Some(error) = &app.error {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
                 if ui.small_button("✖").on_hover_text("Dismiss").clicked() {
                     actions.push(Action::DismissError);
                 }
-                let text = egui::RichText::new(error).color(ui.visuals().error_fg_color);
+                let text = RichText::new(error).small().color(colors.critical);
                 ui.add(Label::new(text).truncate())
                     .on_hover_text(error.as_str());
-            }
-        });
+            });
+        }
     });
 }

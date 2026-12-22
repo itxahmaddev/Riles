@@ -4,10 +4,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod commands;
 mod format;
+mod icon_data;
+mod icons;
 mod input;
 mod selection;
+mod settings;
+mod shell;
 mod tasks;
+mod theme;
 mod views;
 
 use eframe::egui;
@@ -27,19 +33,21 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
-    // `riles <folder>` starts in that folder.
+    // `riles <folder>` starts in that folder, otherwise on the Home page.
     let start = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let start = std::path::absolute(&start).unwrap_or(start);
+        .map_or_else(app::pane::home, |start| {
+            std::path::absolute(&start).unwrap_or(start)
+        });
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Riles")
             .with_inner_size([1100.0, 700.0])
-            .with_min_inner_size([640.0, 360.0])
+            .with_min_inner_size([720.0, 420.0])
+            // The tab bar is the title bar, as in Files.
+            .with_decorations(false)
             .with_icon(window_icon()),
         ..Default::default()
     };
@@ -47,6 +55,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Riles",
         options,
-        Box::new(move |cc| Ok(Box::new(app::RilesApp::new(cc.egui_ctx.clone(), start)))),
+        Box::new(move |cc| {
+            theme::install_fonts(&cc.egui_ctx);
+            let mut app = app::RilesApp::new(cc.egui_ctx.clone(), start);
+            if let Some(file) = settings::Settings::default_file() {
+                app.use_settings_file(file);
+            }
+            Ok(Box::new(app))
+        }),
     )
 }

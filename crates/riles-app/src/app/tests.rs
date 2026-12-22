@@ -1,6 +1,7 @@
 //! Drives the whole UI without a window, using only temporary folders.
 
 use super::*;
+use crate::settings::Layout;
 use std::fs;
 
 struct Harness {
@@ -43,10 +44,10 @@ impl Harness {
         let start = Instant::now();
         loop {
             self.frame(Vec::new());
-            let busy = self.app.loading
+            let busy = self.app.pane().loading
                 || self.app.pending_operations > 0
-                || self.app.search_due.is_some()
-                || self.app.search.as_ref().is_some_and(|s| s.running);
+                || self.app.pane().search_due.is_some()
+                || self.app.pane().search.as_ref().is_some_and(|s| s.running);
             if !busy {
                 break;
             }
@@ -57,18 +58,20 @@ impl Harness {
     }
 
     fn press(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
-        self.frame(vec![egui::Event::Key {
+        let event = |pressed| egui::Event::Key {
             key,
             physical_key: None,
-            pressed: true,
+            pressed,
             repeat: false,
             modifiers,
-        }]);
+        };
+        // Released in the same frame, or a second press would count as a repeat.
+        self.frame(vec![event(true), event(false)]);
     }
 
     fn names(&self) -> Vec<String> {
-        (0..self.app.visible.len())
-            .map(|row| self.app.entry(row).name.clone())
+        (0..self.app.pane().visible.len())
+            .map(|row| self.app.pane().entry(row).name.clone())
             .collect()
     }
 
@@ -94,13 +97,13 @@ fn keyboard_navigation_and_stale_listings() {
     assert_eq!(ui.names(), ["sub", "a.txt", "b.txt"]);
     ui.press(egui::Key::ArrowDown, egui::Modifiers::NONE);
     ui.press(egui::Key::Enter, egui::Modifiers::NONE);
-    assert_eq!(ui.app.current, ui.root.join("sub"));
+    assert_eq!(ui.app.pane().current, ui.root.join("sub"));
     // Leave again before the listing of "sub" has been read.
     ui.press(egui::Key::Backspace, egui::Modifiers::NONE);
     ui.settle();
-    assert_eq!(ui.app.current, ui.root);
+    assert_eq!(ui.app.pane().current, ui.root);
     assert_eq!(ui.names(), ["sub", "a.txt", "b.txt"]);
-    assert!(ui.app.selection.contains(&ui.root.join("sub")));
+    assert!(ui.app.pane().selection.contains(&ui.root.join("sub")));
 }
 
 #[test]
@@ -114,7 +117,7 @@ fn copy_paste_and_cut_paste() {
     ui.frame(vec![egui::Event::Paste(text)]);
     ui.settle();
     assert_eq!(ui.names(), ["sub", "a (2).txt", "a.txt"]);
-    assert!(ui.app.selection.contains(&ui.root.join("a (2).txt")));
+    assert!(ui.app.pane().selection.contains(&ui.root.join("a (2).txt")));
 
     ui.frame(vec![egui::Event::Cut]);
     ui.app.apply(Action::Navigate(ui.root.join("sub")));
@@ -137,7 +140,7 @@ fn dialogs_rename_and_create_and_block_shortcuts() {
     ui.press(egui::Key::Delete, egui::Modifiers::NONE);
     ui.press(egui::Key::Backspace, egui::Modifiers::NONE);
     assert_eq!(ui.app.pending_operations, 0);
-    assert_eq!(ui.app.current, ui.root);
+    assert_eq!(ui.app.pane().current, ui.root);
     // The stem was selected, so typing replaces it and keeps the extension.
     ui.frame(vec![egui::Event::Text("new".to_owned())]);
     ui.press(egui::Key::Enter, egui::Modifiers::NONE);
@@ -165,18 +168,23 @@ fn dialogs_rename_and_create_and_block_shortcuts() {
 #[test]
 fn search_finds_and_clears() {
     let mut ui = Harness::new("search", &["a.txt", "sub/needle.txt"]);
-    ui.app.search_text = "needle".to_owned();
+    ui.app.pane_mut().search_text = "needle".to_owned();
     ui.app.apply(Action::SearchNow);
     ui.settle();
     assert_eq!(ui.names(), ["needle.txt"]);
     ui.select("needle.txt");
     ui.app.apply(Action::OpenLocation);
     ui.settle();
-    assert_eq!(ui.app.current, ui.root.join("sub"));
-    assert!(ui.app.search.is_none());
-    assert!(ui.app.selection.contains(&ui.root.join("sub/needle.txt")));
+    assert_eq!(ui.app.pane().current, ui.root.join("sub"));
+    assert!(ui.app.pane().search.is_none());
+    assert!(
+        ui.app
+            .pane()
+            .selection
+            .contains(&ui.root.join("sub/needle.txt"))
+    );
     ui.app.apply(Action::Back);
-    ui.app.search_text = "a".to_owned();
+    ui.app.pane_mut().search_text = "a".to_owned();
     ui.app.apply(Action::SearchNow);
     ui.app.apply(Action::ClearSearch);
     ui.settle();
@@ -190,9 +198,89 @@ fn hidden_sort_and_missing_folder() {
     assert_eq!(ui.names(), ["sub", "b.txt", "a.txt"]);
     ui.app.apply(Action::Navigate(ui.root.join("missing")));
     ui.settle();
-    assert!(ui.app.list_error.is_some());
-    ui.app.path_text = "..".to_owned();
+    assert!(ui.app.pane().list_error.is_some());
+    ui.app.pane_mut().path_text = "..".to_owned();
     ui.app.apply(Action::GoToTypedPath);
     ui.settle();
-    assert_eq!(ui.app.current, ui.root);
+    assert_eq!(ui.app.pane().current, ui.root);
+}
+
+#[test]
+fn command_palette_and_path_box_stay_open() {
+    let mut ui = Harness::new("palette", &["a.txt"]);
+    ui.app.apply(Action::CommandPalette);
+    for _ in 0..4 {
+        ui.frame(Vec::new());
+    }
+    assert!(matches!(ui.app.omnibar, Omnibar::Command { .. }));
+    ui.frame(vec![egui::Event::Text("select all".to_owned())]);
+    ui.press(egui::Key::Enter, egui::Modifiers::NONE);
+    ui.frame(Vec::new());
+    assert!(matches!(ui.app.omnibar, Omnibar::Crumbs));
+    assert_eq!(ui.app.pane().selection.len(), 2);
+
+    ui.press(egui::Key::L, egui::Modifiers::COMMAND);
+    for _ in 0..4 {
+        ui.frame(Vec::new());
+    }
+    assert!(matches!(ui.app.omnibar, Omnibar::Path { .. }));
+    ui.press(egui::Key::Escape, egui::Modifiers::NONE);
+    ui.frame(Vec::new());
+    assert!(matches!(ui.app.omnibar, Omnibar::Crumbs));
+}
+
+#[test]
+fn tabs_panes_layouts_and_home() {
+    let mut ui = Harness::new("tabs", &["a.txt", "b.txt"]);
+    ui.press(egui::Key::T, egui::Modifiers::COMMAND);
+    assert_eq!(ui.app.tabs.len(), 2);
+    assert!(ui.app.pane().is_home());
+    ui.app.apply(Action::Navigate(ui.root.clone()));
+    ui.settle();
+    ui.press(egui::Key::W, egui::Modifiers::COMMAND);
+    assert_eq!(ui.app.tabs.len(), 1);
+    ui.press(
+        egui::Key::T,
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    );
+    ui.settle();
+    assert_eq!(ui.app.tabs.len(), 2);
+    assert_eq!(ui.app.pane().current, ui.root);
+
+    for (layout, _) in Layout::ALL {
+        ui.app.apply(Action::SetLayout(layout));
+        ui.settle();
+        ui.press(egui::Key::End, egui::Modifiers::NONE);
+        assert!(ui.app.pane().selection.contains(&ui.root.join("b.txt")));
+    }
+
+    ui.app.apply(Action::ToggleDualPane);
+    ui.settle();
+    assert_eq!(ui.app.tab().panes.len(), 2);
+    ui.app.apply(Action::Navigate(ui.root.join("sub")));
+    ui.settle();
+    ui.app.apply(Action::FocusOtherPane);
+    assert_eq!(ui.app.pane().current, ui.root);
+    ui.app.apply(Action::CloseActivePane);
+    assert_eq!(ui.app.pane().current, ui.root.join("sub"));
+
+    ui.app.apply(Action::Back);
+    ui.app.apply(Action::ToggleInfoPane);
+    ui.settle();
+    ui.select("a.txt");
+    ui.frame(Vec::new());
+    assert!(ui.app.preview.is_some());
+}
+
+#[test]
+fn delete_asks_first() {
+    let mut ui = Harness::new("confirm", &["a.txt"]);
+    ui.select("a.txt");
+    ui.press(egui::Key::Delete, egui::Modifiers::NONE);
+    ui.frame(Vec::new());
+    ui.press(egui::Key::Escape, egui::Modifiers::NONE);
+    ui.frame(Vec::new());
+    assert!(ui.app.dialog.is_none());
+    assert_eq!(ui.app.pending_operations, 0);
+    assert!(ui.root.join("a.txt").exists());
 }

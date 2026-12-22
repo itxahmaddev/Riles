@@ -1,14 +1,16 @@
-//! Keyboard and mouse shortcuts.
+//! Keyboard and mouse shortcuts, matching the ones Files uses.
 
 use crate::app::{Action, Cursor};
-use eframe::egui::{self, Event, Key, PointerButton};
+use crate::settings::Layout;
+use eframe::egui::{self, Event, Key, Modifiers, PointerButton};
 
 pub fn shortcuts(ctx: &egui::Context, dialog_open: bool) -> Vec<Action> {
     let mut actions = Vec::new();
-    // Leave keys alone while a text field, dialog or menu is using them.
-    if dialog_open || ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+    if dialog_open {
         return actions;
     }
+    // Leave keys alone while a text field or menu is using them.
+    let typing = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
     ctx.input(|input| {
         if input.pointer.button_pressed(PointerButton::Extra1) {
             actions.push(Action::Back);
@@ -18,16 +20,31 @@ pub fn shortcuts(ctx: &egui::Context, dialog_open: bool) -> Vec<Action> {
         }
         for event in &input.events {
             match event {
-                Event::Copy => actions.push(Action::Copy),
-                Event::Cut => actions.push(Action::Cut),
-                Event::Paste(text) => actions.push(Action::PasteShortcut(text.clone())),
                 Event::Key {
                     key,
                     pressed: true,
                     repeat,
                     modifiers,
                     ..
-                } => actions.extend(key_action(*key, *modifiers, *repeat)),
+                } => {
+                    if let Some(action) = window_action(*key, *modifiers, *repeat) {
+                        actions.push(action);
+                    } else if !typing {
+                        actions.extend(view_action(*key, *modifiers, *repeat));
+                    }
+                }
+                _ if typing => {}
+                Event::Copy => actions.push(Action::Copy),
+                // egui also reports Shift+Delete as "cut"; it must not move files by surprise.
+                Event::Cut if !input.modifiers.shift => actions.push(Action::Cut),
+                Event::Paste(text) => actions.push(Action::PasteShortcut(text.clone())),
+                Event::Text(text)
+                    if !input.modifiers.command
+                        && !input.modifiers.alt
+                        && !text.trim().is_empty() =>
+                {
+                    actions.push(Action::TypeAhead(text.clone()));
+                }
                 _ => {}
             }
         }
@@ -35,30 +52,82 @@ pub fn shortcuts(ctx: &egui::Context, dialog_open: bool) -> Vec<Action> {
     actions
 }
 
-fn key_action(key: Key, modifiers: egui::Modifiers, repeat: bool) -> Option<Action> {
+/// Shortcuts that work even while typing.
+fn window_action(key: Key, m: Modifiers, repeat: bool) -> Option<Action> {
+    if repeat {
+        return None;
+    }
+    let ctrl = m.command && !m.alt && !m.shift;
+    let ctrl_shift = m.command && m.shift && !m.alt;
+    match key {
+        Key::T if ctrl => Some(Action::NewTab),
+        Key::T if ctrl_shift => Some(Action::ReopenTab),
+        Key::T if m.command && m.alt => Some(Action::ToggleTheme),
+        Key::W | Key::F4 if ctrl => Some(Action::CloseCurrentTab),
+        Key::W if ctrl_shift => Some(Action::CloseAllTabs),
+        Key::W if m.command && m.alt => Some(Action::CloseActivePane),
+        Key::K if ctrl_shift => Some(Action::DuplicateTab),
+        Key::Tab if ctrl => Some(Action::CycleTab(1)),
+        Key::Tab if ctrl_shift => Some(Action::CycleTab(-1)),
+        Key::N if ctrl => Some(Action::NewWindow),
+        Key::L if ctrl => Some(Action::EditPath),
+        Key::D if m.alt && !m.command => Some(Action::EditPath),
+        Key::F if ctrl => Some(Action::FocusSearch),
+        Key::F3 => Some(Action::FocusSearch),
+        Key::P if ctrl_shift => Some(Action::CommandPalette),
+        Key::Comma if ctrl => Some(Action::OpenSettings),
+        Key::F11 => Some(Action::ToggleFullScreen),
+        _ => None,
+    }
+}
+
+/// Shortcuts that act on the file view.
+fn view_action(key: Key, m: Modifiers, repeat: bool) -> Option<Action> {
     let move_to = |to| {
         Some(Action::MoveCursor {
             to,
-            extend: modifiers.shift,
+            extend: m.shift,
         })
     };
     match key {
-        Key::ArrowLeft if modifiers.alt => Some(Action::Back),
-        Key::ArrowRight if modifiers.alt => Some(Action::Forward),
-        Key::ArrowUp if modifiers.alt => Some(Action::Up),
+        Key::ArrowLeft if m.alt => Some(Action::Back),
+        Key::ArrowRight if m.alt => Some(Action::Forward),
+        Key::ArrowUp if m.alt => Some(Action::Up),
+        Key::ArrowRight if m.command && m.shift => Some(Action::FocusOtherPane),
         Key::ArrowUp => move_to(Cursor::Up),
         Key::ArrowDown => move_to(Cursor::Down),
+        Key::ArrowLeft => move_to(Cursor::Left),
+        Key::ArrowRight => move_to(Cursor::Right),
         Key::Home => move_to(Cursor::First),
         Key::End => move_to(Cursor::Last),
+        Key::Plus | Key::Equals if m.command => Some(Action::IconSize(1)),
+        Key::Minus if m.command => Some(Action::IconSize(-1)),
         // Holding these down must not repeat the action.
         _ if repeat => None,
+        Key::Enter if m.alt => Some(Action::Properties),
         Key::Enter => Some(Action::Open),
-        Key::Backspace => Some(Action::Up),
-        Key::Delete => Some(Action::Trash),
+        Key::Backspace => Some(Action::Back),
+        Key::Delete if !m.shift => Some(Action::Trash),
+        Key::D if m.command => Some(Action::Trash),
         Key::F2 => Some(Action::AskRename),
         Key::F5 => Some(Action::Refresh),
-        Key::A if modifiers.command => Some(Action::SelectAll),
-        Key::N if modifiers.command && modifiers.shift => Some(Action::AskNewFolder),
+        Key::R if m.command => Some(Action::Refresh),
+        Key::A if m.command => Some(Action::SelectAll),
+        Key::N if m.command && m.shift => Some(Action::AskNewFolder),
+        Key::C if m.command && m.shift => Some(Action::CopyPath),
+        Key::V if m.command && m.shift => Some(Action::PasteIntoSelection),
+        Key::H if m.command => Some(Action::ToggleHidden),
+        Key::B if m.command && m.shift => Some(Action::ToggleToolbar),
+        Key::B if m.command => Some(Action::ToggleSidebar),
+        Key::I if m.command && m.alt => Some(Action::ToggleInfoPane),
+        Key::S if m.command && m.shift => Some(Action::ToggleDualPane),
+        Key::V if m.alt && m.shift => Some(Action::ToggleDualPane),
+        Key::F if m.command && m.shift => Some(Action::ToggleFilter),
+        Key::Backtick if m.command => Some(Action::OpenTerminal),
+        Key::Num1 if m.command && m.shift => Some(Action::SetLayout(Layout::Details)),
+        Key::Num2 if m.command && m.shift => Some(Action::SetLayout(Layout::List)),
+        Key::Num4 if m.command && m.shift => Some(Action::SetLayout(Layout::Grid)),
+        Key::Num5 if m.command && m.shift => Some(Action::SetLayout(Layout::Columns)),
         Key::Escape => Some(Action::ClearSelection),
         _ => None,
     }
