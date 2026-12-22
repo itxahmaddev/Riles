@@ -1,5 +1,6 @@
 //! Context menus and the menus behind toolbar buttons.
 
+use super::features;
 use super::widgets::{menu_check, menu_item};
 use crate::app::{Action, Pane, RilesApp};
 use crate::settings::Layout;
@@ -31,7 +32,8 @@ pub fn item_menu(
             actions.push(Action::Pin(entry.path.clone()));
         }
     }
-    if pane.search.is_some() && menu_item(ui, "Open file location", "", true) {
+    if (pane.search.is_some() || pane.is_virtual()) && menu_item(ui, "Open file location", "", true)
+    {
         actions.push(Action::OpenLocation);
     }
     ui.separator();
@@ -54,6 +56,9 @@ pub fn item_menu(
         actions.push(Action::Trash);
     }
     ui.separator();
+    features::archive_entries(app, pane, ui, actions);
+    features::tag_entries(app, pane, ui, actions);
+    ui.separator();
     if menu_item(ui, "Properties", "Alt+Enter", true) {
         actions.push(Action::Properties);
     }
@@ -65,7 +70,16 @@ pub fn folder_menu(app: &RilesApp, pane: &Pane, ui: &mut egui::Ui, actions: &mut
     if menu_item(ui, "Refresh", "F5", true) {
         actions.push(Action::Refresh);
     }
+    if menu_item(ui, "Undo", "Ctrl+Z", true) {
+        actions.push(Action::Undo);
+    }
+    if menu_item(ui, "Redo", "Ctrl+Y", true) {
+        actions.push(Action::Redo);
+    }
     ui.separator();
+    if pane.is_virtual() {
+        return;
+    }
     ui.menu_button("New", |ui| new_menu(ui, actions));
     if menu_item(ui, "Paste", "Ctrl+V", app.can_paste()) {
         actions.push(Action::Paste);
@@ -77,6 +91,7 @@ pub fn folder_menu(app: &RilesApp, pane: &Pane, ui: &mut egui::Ui, actions: &mut
     if menu_item(ui, "Open terminal here", "Ctrl+`", true) {
         actions.push(Action::OpenTerminal);
     }
+    features::git_menu(pane, ui, actions);
     if !app.pinned().contains(&pane.current) && menu_item(ui, "Pin folder to sidebar", "", true) {
         actions.push(Action::Pin(pane.current.clone()));
     }

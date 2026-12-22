@@ -24,7 +24,7 @@ pub fn show(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
 
 fn commands(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     let pane = app.pane();
-    let folder = !pane.is_home();
+    let folder = !pane.is_virtual();
     let selected = pane.selection.len();
 
     ui.add_enabled_ui(folder, |ui| {

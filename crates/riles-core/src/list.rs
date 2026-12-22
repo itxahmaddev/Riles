@@ -22,6 +22,20 @@ pub enum SortKey {
     Size,
 }
 
+/// One item by itself, or `None` if it cannot be read.
+pub fn entry(path: &Path) -> Option<Entry> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    Some(Entry {
+        is_hidden: is_hidden(&name, &meta),
+        path: path.to_path_buf(),
+        is_dir: is_dir(&meta),
+        size: if meta.is_dir() { 0 } else { meta.len() },
+        modified: meta.modified().ok(),
+        name,
+    })
+}
+
 impl Entry {
     pub(crate) fn from_dir_entry(item: &fs::DirEntry) -> Option<Self> {
         // On Windows this comes from the directory listing itself, with no extra disk query.

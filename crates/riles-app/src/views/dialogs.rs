@@ -1,6 +1,6 @@
 //! Boxes that need an answer: names, delete confirmation, properties and settings.
 
-use super::info_pane;
+use super::{feature_dialogs, info_pane};
 use crate::app::{Action, Dialog, RilesApp, SettingsPage};
 use crate::icon_data;
 use crate::settings::{Layout, ThemeChoice};
@@ -15,7 +15,10 @@ pub fn show(app: &mut RilesApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
         Some(Dialog::Settings(page)) => settings(app, ctx, *page, actions),
         Some(Dialog::ConfirmDelete(_)) => confirm_delete(app, ctx, actions),
         Some(Dialog::Properties(_)) => properties(app, ctx),
-        Some(_) => name(app, ctx, actions),
+        Some(Dialog::NewFolder { .. } | Dialog::NewFile { .. } | Dialog::Rename { .. }) => {
+            name(app, ctx, actions)
+        }
+        Some(_) => feature_dialogs::show(app, ctx, actions),
     }
 }
 
@@ -210,7 +213,7 @@ fn settings_page(
             ui.horizontal(|ui| {
                 for (layout, name) in Layout::ALL {
                     if ui.radio(app.settings.layout == layout, name).clicked() {
-                        actions.push(Action::SetLayout(layout));
+                        actions.push(Action::SetDefaultLayout(layout));
                     }
                 }
             });

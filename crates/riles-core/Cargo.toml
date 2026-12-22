@@ -6,3 +6,6 @@ edition = "2024"
 [dependencies]
 rayon = "1.12.0"
 trash = "5.4.2"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

@@ -2,9 +2,11 @@
 
 Every user-facing feature of the Files app, to be ported to Rust.
 
-**Status is as of 2026-12-22, 21:50 local**, read from `crates/` while other work was in progress.
+**Status as of 2026-12-22.** Sections 10, 12, 15 and 17 and the Git controls row of section 19
+were updated when the archive, data and Git crates were connected to the app. Other rows were
+written before that and may understate what works.
 
-Status means **what a user can do in the app**. `riles-app` depends only on `riles-core`. The library crates `riles-archive`, `riles-data` and `riles-git` appeared while this list was being written and are not wired into the app, so their features stay Missing; rows marked **Engine:** have library code to connect. That library code was only skimmed (module docs and public functions), not built or tested.
+Status means **what a user can do in the app**.
 
 | Mark | Meaning |
 | --- | --- |
@@ -237,14 +239,14 @@ Reference paths are relative to `Files/src/Files.App/` unless they start with an
 
 | Feature (hotkey) | Reference | Status | Notes |
 | --- | --- | --- | --- |
-| Operations run in the background | Utils/Storage/Operations/ | Partial | One queue with a spinner |
-| Status center list with per-operation cards | UserControls/StatusCenter/StatusCenter.xaml, Utils/StatusCenter/ | Missing | |
-| Progress, items/bytes, speed graph | UserControls/StatusCenter/SpeedGraph.cs | Missing | |
-| Cancel operation; clear completed | ViewModels/UserControls/StatusCenterViewModel.cs | Missing | |
+| Operations run in the background | Utils/Storage/Operations/ | Partial | One queue for file operations; archive and Git jobs run beside it |
+| Status center list with per-operation cards | UserControls/StatusCenter/StatusCenter.xaml, Utils/StatusCenter/ | Partial | Floating cards for archive and Git jobs only |
+| Progress, items/bytes, speed graph | UserControls/StatusCenter/SpeedGraph.cs | Partial | Progress bar for archive and Git jobs; no speed graph |
+| Cancel operation; clear completed | ViewModels/UserControls/StatusCenterViewModel.cs | Partial | Archive jobs and Git network jobs; not copy, move or delete |
 | Toolbar progress button, banners, toasts | UserControls/NavigationToolbar.xaml | Missing | |
 | Guard against closing during operations | App.xaml.cs | Done | Refuses to close |
-| Undo (Ctrl+Z): copy, move, rename, create, link, recycle, restore, extract | Actions/Global/UndoAction.cs, Utils/Storage/History/ | Missing | **Engine:** `riles-data` history |
-| Redo (Ctrl+Y) | Actions/Global/RedoAction.cs | Missing | **Engine:** `riles-data` history |
+| Undo (Ctrl+Z): copy, move, rename, create, link, recycle, restore, extract | Actions/Global/UndoAction.cs, Utils/Storage/History/ | Partial | Create, rename, copy, move, recycle. Not extract or compress |
+| Redo (Ctrl+Y) | Actions/Global/RedoAction.cs | Done | For the operations above |
 
 ## 11. Recycle Bin
 
@@ -261,13 +263,13 @@ Reference paths are relative to `Files/src/Files.App/` unless they start with an
 | Feature (hotkey) | Reference | Status | Notes |
 | --- | --- | --- | --- |
 | Browse inside archives as folders | Utils/Storage/StorageItems/ZipStorageFolder.cs | Missing | **Engine:** `riles-archive` (listing only) |
-| Password prompt for archives | Dialogs/CredentialDialog.xaml | Missing | **Engine:** `riles-archive` (encryption detection/passwords) |
-| Archive filename encoding selector | UserControls/StatusBar.xaml | Missing | **Engine:** `riles-archive` |
-| Compress to ZIP / 7z | Actions/Content/Archives/Compress/ | Missing | **Engine:** `riles-archive` |
-| Create archive dialog (format, level, split, dictionary, word, threads, password) | Dialogs/CreateArchiveDialog.xaml | Missing | **Engine:** `riles-archive` (check which options it covers) |
-| Skipped-items prompt while compressing | Dialogs/CompressSkippedItemsDialog.xaml | Missing | **Engine:** `riles-archive` |
-| Extract files... (Ctrl+E): destination, password, encoding, open when done | Actions/Content/Archives/Decompress/DecompressArchive.cs, Dialogs/DecompressArchiveDialog.xaml | Missing | **Engine:** `riles-archive` |
-| Extract here / smart (Ctrl+Shift+E) / to child folder | Actions/Content/Archives/Decompress/ | Missing | **Engine:** `riles-archive` |
+| Password prompt for archives | Dialogs/CredentialDialog.xaml | Done |  |
+| Archive filename encoding selector | UserControls/StatusBar.xaml | Partial | In the extract dialog; not in the status bar |
+| Compress to ZIP / 7z | Actions/Content/Archives/Compress/ | Done |  |
+| Create archive dialog (format, level, split, dictionary, word, threads, password) | Dialogs/CreateArchiveDialog.xaml | Partial | Name, format, level, password; no split, dictionary, word or thread options |
+| Skipped-items prompt while compressing | Dialogs/CompressSkippedItemsDialog.xaml | Done |  |
+| Extract files... (Ctrl+E): destination, password, encoding, open when done | Actions/Content/Archives/Decompress/DecompressArchive.cs, Dialogs/DecompressArchiveDialog.xaml | Done | Ctrl+E |
+| Extract here / smart (Ctrl+Shift+E) / to child folder | Actions/Content/Archives/Decompress/ | Done |  |
 
 ## 13. Search, filter and command palette
 
@@ -302,12 +304,12 @@ Reference paths are relative to `Files/src/Files.App/` unless they start with an
 
 | Feature | Reference | Status | Notes |
 | --- | --- | --- | --- |
-| Tag database stored with files (NTFS stream) | Utils/FileTags/ | Missing | **Engine:** `riles-data` tags |
-| Create / edit / delete tags with colors | Views/Settings/TagsPage.xaml | Missing | **Engine:** `riles-data` tag list |
-| Assign tags from context menu and info pane | UserControls/Menus/FileTagsContextMenu.cs | Missing | **Engine:** `riles-data` tags |
-| Remove all tags | Actions/Content/Tags/RemoveTagsAction.cs | Missing | **Engine:** `riles-data` tags |
+| Tag database stored with files (NTFS stream) | Utils/FileTags/ | Done | NTFS stream `:files` plus an index |
+| Create / edit / delete tags with colors | Views/Settings/TagsPage.xaml | Missing | The four default tags only |
+| Assign tags from context menu and info pane | UserControls/Menus/FileTagsContextMenu.cs | Done |  |
+| Remove all tags | Actions/Content/Tags/RemoveTagsAction.cs | Done |  |
 | Open all tagged items | Actions/Content/Tags/OpenAllTaggedActions.cs | Missing | **Engine:** `riles-data` tag index |
-| Tag page / search results, column, sort, group | Utils/Storage/Search/ | Missing | |
+| Tag page / search results, column, sort, group | Utils/Storage/Search/ | Partial | Tag view from the sidebar or `tag:Name`, tags column; no sort or group by tag |
 
 ## 16. Properties window
 
@@ -332,10 +334,10 @@ Open properties is Alt+Enter; classic Windows properties is Alt+Shift+Enter. All
 
 | Feature (hotkey) | Reference | Status | Notes |
 | --- | --- | --- | --- |
-| Git repo detection, status and last-commit columns | Services/Git/LibGit2Service.cs, Utils/Git/ | Missing | **Engine:** `riles-git` status and last commit |
-| Branch switcher (local, remote), create, delete | UserControls/StatusBar.xaml, Dialogs/AddBranchDialog.xaml | Missing | **Engine:** `riles-git` branches |
-| Fetch / pull / push / sync | Actions/Git/ | Missing | **Engine:** `riles-git` remote |
-| Init / clone | Actions/Git/GitInitAction.cs, GitCloneAction.cs, Dialogs/CloneRepoDialog.xaml | Missing | **Engine:** `riles-git` repo |
+| Git repo detection, status and last-commit columns | Services/Git/LibGit2Service.cs, Utils/Git/ | Done | Status, last commit date and message; author and hash in a tooltip |
+| Branch switcher (local, remote), create, delete | UserControls/StatusBar.xaml, Dialogs/AddBranchDialog.xaml | Done | Delete refuses unmerged branches |
+| Fetch / pull / push / sync | Actions/Git/ | Done | Never automatic; nothing forced |
+| Init / clone | Actions/Git/GitInitAction.cs, GitCloneAction.cs, Dialogs/CloneRepoDialog.xaml | Done |  |
 | GitHub device login / logout | Dialogs/GitHubLoginDialog.xaml, Views/Settings/DevToolsPage.xaml | Missing | |
 | Open folder / repo in IDE (configurable) | Actions/Open/OpenInIDEAction.cs, OpenRepoInIDEAction.cs | Missing | |
 | Open terminal (Ctrl+backtick), also from sidebar and Home | Actions/Open/OpenTerminal*.cs | Missing | |
@@ -362,7 +364,7 @@ Open properties is Alt+Enter; classic Windows properties is Alt+Shift+Enter. All
 | Item count | UserControls/StatusBar.xaml | Done | |
 | Selected count and size | UserControls/StatusBar.xaml | Partial | Size hidden when a folder is selected |
 | Hide status bar; item count format option | Views/Settings/AppearancePage.xaml | Missing | |
-| Git controls and zip encoding | UserControls/StatusBar.xaml | Missing | |
+| Git controls and zip encoding | UserControls/StatusBar.xaml | Partial | Git controls only |
 
 ## 20. Drives, cloud, network, FTP, libraries
 

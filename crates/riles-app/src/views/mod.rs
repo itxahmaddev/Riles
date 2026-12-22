@@ -2,6 +2,8 @@
 
 mod content;
 mod dialogs;
+mod feature_dialogs;
+mod features;
 mod home;
 mod info_pane;
 mod menus;
@@ -69,6 +71,7 @@ pub fn show(app: &mut RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             }
             content::show(app, ui, actions);
         });
+    features::status_center(app, ui.ctx(), actions);
     dialogs::show(app, ui.ctx(), actions);
 }
 

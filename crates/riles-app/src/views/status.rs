@@ -1,3 +1,4 @@
+use super::features;
 use crate::app::{Action, RilesApp};
 use crate::{format, theme};
 use eframe::egui::{self, Align, Label, Layout, RichText};
@@ -42,8 +43,13 @@ pub fn show(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             ui.spinner();
             ui.label(plain("Working on files…".to_owned()));
         }
-        if let Some(error) = &app.error {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if let Some(notice) = &app.notice {
+            ui.separator();
+            ui.label(plain(notice.clone()));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            features::git_controls(app, ui, actions);
+            if let Some(error) = &app.error {
                 ui.add_space(8.0);
                 if ui.small_button("✖").on_hover_text("Dismiss").clicked() {
                     actions.push(Action::DismissError);
@@ -51,7 +57,7 @@ pub fn show(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
                 let text = RichText::new(error).small().color(colors.critical);
                 ui.add(Label::new(text).truncate())
                     .on_hover_text(error.as_str());
-            });
-        }
+            }
+        });
     });
 }

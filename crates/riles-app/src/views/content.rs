@@ -160,6 +160,14 @@ impl View<'_> {
                 icon_at(ui, icon, rect.center(), rect.width() * 0.9);
             }
         }
+        // The details layout has a column for tags; the others mark the picture.
+        if self.pane.layout != Layout::Details {
+            for (place, tag) in self.app.tags_of(&entry.path).iter().enumerate() {
+                let at = rect.right_bottom() - vec2(3.0 + place as f32 * 6.0, 3.0);
+                ui.painter()
+                    .circle_filled(at, 4.0, super::features::tag_color(tag));
+            }
+        }
         if self.app.is_cut(&entry.path) || entry.is_hidden {
             let fade = theme::colors(ui.visuals()).file_area.gamma_multiply(0.5);
             ui.painter().rect_filled(rect, 0.0, fade);

@@ -1,14 +1,21 @@
 //! Application state and everything the user can do with it. Drawing lives in `views`.
 
+mod extras;
 pub mod pane;
 
+use crate::data::Request;
+use crate::jobs::{Ask, Job};
 use crate::settings::{Layout, Settings, ThemeChoice};
 use crate::shell::{Drive, IconStore};
 use crate::tasks::{Message, Operation, Tasks};
 use crate::{input, theme, views};
 use eframe::egui::{self, ViewportCommand};
+pub use extras::{ArchiveAction, CompressForm, ExtractForm, GitAction};
 pub use pane::Pane;
 use riles_core::{Entry, SortKey};
+use riles_data::Store;
+use riles_data::tags::Tag;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -106,6 +113,23 @@ pub enum Action {
     ToggleSection(&'static str),
     Run(Operation),
     DismissError,
+    Undo,
+    Redo,
+    Archive(ArchiveAction),
+    Git(GitAction),
+    /// The default layout in Settings.
+    SetDefaultLayout(Layout),
+    /// Puts a tag on the selection, or takes it off.
+    SetTag {
+        id: String,
+        on: bool,
+    },
+    ClearTags,
+    /// Opens a tagged or recent item: a folder here, a file with its app.
+    OpenItem(PathBuf),
+    RemoveRecent(PathBuf),
+    ClearRecent,
+    CancelJob(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -143,6 +167,29 @@ pub enum Dialog {
     ConfirmDelete(Vec<PathBuf>),
     Properties(Entry),
     Settings(SettingsPage),
+    Compress(CompressForm),
+    Extract(ExtractForm),
+    /// Something a job needs to know before it can go on.
+    Job(Ask, String),
+    Clone {
+        url: String,
+        folder: PathBuf,
+    },
+    NewBranch {
+        repo: PathBuf,
+        name: String,
+        base: String,
+        checkout: bool,
+    },
+    /// Switching with uncommitted changes.
+    SwitchBranch {
+        repo: PathBuf,
+        branch: String,
+    },
+    DeleteBranch {
+        repo: PathBuf,
+        branch: String,
+    },
 }
 
 /// What the address bar is showing.
@@ -200,7 +247,17 @@ pub struct RilesApp {
     pub drives: Vec<Drive>,
     pub wsl: Vec<String>,
     pub cloud: Vec<(&'static str, PathBuf)>,
+    /// The files Windows lists as recently used.
     pub recent: Vec<Entry>,
+    /// The files opened in Riles, newest first.
+    pub recent_files: Vec<PathBuf>,
+    pins: Vec<PathBuf>,
+    pub tags: Vec<Tag>,
+    /// Tag ids of each tagged file, by `key`.
+    pub file_tags: HashMap<String, (PathBuf, Vec<String>)>,
+    pub jobs: Vec<Job>,
+    asks: VecDeque<(Ask, String)>,
+    pub notice: Option<String>,
     pub icons: IconStore,
     /// The file in the details pane and, once read, the start of its text.
     pub preview: Option<(PathBuf, Option<String>)>,
@@ -269,6 +326,13 @@ impl RilesApp {
             wsl: Vec::new(),
             cloud: cloud_folders(),
             recent: Vec::new(),
+            recent_files: Vec::new(),
+            pins: default_pinned(),
+            tags: Vec::new(),
+            file_tags: HashMap::new(),
+            jobs: Vec::new(),
+            asks: VecDeque::new(),
+            notice: None,
             preview: None,
             typed: (String::new(), Instant::now()),
         }
@@ -281,10 +345,24 @@ impl RilesApp {
         }
         self.saved_settings = self.settings.clone();
         self.settings_file = Some(file);
+        if let Some(pinned) = &self.settings.pinned {
+            self.pins.clone_from(pinned);
+        }
         let (layout, show_hidden) = (self.settings.layout, self.settings.show_hidden);
         for pane in self.tabs.iter_mut().flat_map(|tab| &mut tab.panes) {
             pane.show_hidden = show_hidden;
             pane.set_layout(layout, &self.tasks);
+        }
+    }
+
+    /// Keeps tags, pins, recents, folder layouts and the undo history in `store`.
+    pub fn use_store(&mut self, store: Store) {
+        self.tasks
+            .open_store(store, self.pins.clone(), self.settings.layout);
+        // Panes made before this asked for their layout too early.
+        for pane in self.tabs.iter_mut().flat_map(|tab| &mut tab.panes) {
+            pane.ask_view(&self.tasks);
+            pane.refresh(&self.tasks);
         }
     }
 
@@ -327,7 +405,7 @@ impl RilesApp {
     }
 
     pub fn pinned(&self) -> Vec<PathBuf> {
-        self.settings.pinned.clone().unwrap_or_else(default_pinned)
+        self.pins.clone()
     }
 
     pub fn can_paste(&self) -> bool {
@@ -439,7 +517,7 @@ impl RilesApp {
             return;
         }
         for (file, _) in files {
-            self.tasks.open(file);
+            self.open_file(file);
         }
     }
 
@@ -460,7 +538,7 @@ impl RilesApp {
     }
 
     fn paste_into(&mut self, folder: PathBuf) {
-        if pane::is_home(&folder) {
+        if pane::is_virtual(&folder) {
             return;
         }
         let Some(clipboard) = &self.clipboard else {
@@ -524,6 +602,9 @@ impl RilesApp {
     }
 
     pub fn apply(&mut self, action: Action) {
+        if !matches!(action, Action::CancelJob(_)) {
+            self.notice = None;
+        }
         match action {
             Action::Navigate(folder) => {
                 self.omnibar = Omnibar::Crumbs;
@@ -550,7 +631,7 @@ impl RilesApp {
                 if let Some(folder) = pane::typed_path(&pane.current, &pane.path_text) {
                     // A path to a file opens it.
                     if folder.is_file() {
-                        self.tasks.open(folder);
+                        self.open_file(folder);
                     } else {
                         {
                             let (pane, tasks) = self.focused();
@@ -575,7 +656,7 @@ impl RilesApp {
             Action::MoveCursor { to, extend } => self.move_cursor(to, extend),
             Action::TypeAhead(text) => self.type_ahead(&text),
             Action::Open => self.open_selected(),
-            Action::OpenPath(path) => self.tasks.open(path),
+            Action::OpenPath(path) => self.open_file(path),
             Action::OpenRecycleBin => self.tasks.open_recycle_bin(),
             Action::OpenLocation => {
                 let first = self.pane().selected().next().map(|e| e.path.clone());
@@ -614,7 +695,7 @@ impl RilesApp {
                 }
             }
             Action::AskNewFolder => {
-                if !self.pane().is_home() {
+                if !self.pane().is_virtual() {
                     self.dialog = Some(Dialog::NewFolder {
                         name: "New folder".to_owned(),
                         fresh: true,
@@ -622,7 +703,7 @@ impl RilesApp {
                 }
             }
             Action::AskNewFile => {
-                if !self.pane().is_home() {
+                if !self.pane().is_virtual() {
                     self.dialog = Some(Dialog::NewFile {
                         name: "New Text Document.txt".to_owned(),
                         fresh: true,
@@ -664,7 +745,7 @@ impl RilesApp {
             Action::CopyPath => {
                 let pane = self.pane();
                 let mut paths = pane.selected_paths();
-                if paths.is_empty() && !pane.is_home() {
+                if paths.is_empty() && !pane.is_virtual() {
                     paths.push(pane.current.clone());
                 }
                 if !paths.is_empty() {
@@ -674,19 +755,29 @@ impl RilesApp {
             }
             Action::Sort(key) => {
                 let pane = self.pane_mut();
+                pane.view_request = 0;
                 pane.ascending = pane.sort_key != key || !pane.ascending;
                 pane.sort_key = key;
                 pane.sort();
+                self.save_view();
             }
             Action::SortDirection(ascending) => {
                 let pane = self.pane_mut();
+                pane.view_request = 0;
                 pane.ascending = ascending;
                 pane.sort();
+                self.save_view();
             }
             Action::SetLayout(layout) => {
+                let (pane, tasks) = self.focused();
+                pane.view_request = 0;
+                pane.set_layout(layout, tasks);
+                self.save_view();
+            }
+            Action::SetDefaultLayout(layout) => {
                 self.settings.layout = layout;
-                let tab = &mut self.tabs[self.active];
-                tab.panes[tab.focused].set_layout(layout, &self.tasks);
+                self.tasks.data(Request::DefaultLayout(layout));
+                self.apply(Action::SetLayout(layout));
             }
             Action::IconSize(change) => {
                 let size = self.settings.icon_size.saturating_add_signed(change);
@@ -837,7 +928,7 @@ impl RilesApp {
             }
             Action::NewWindow => {
                 let mut arguments = Vec::new();
-                if !self.pane().is_home() {
+                if !self.pane().is_virtual() {
                     arguments.push(self.pane().current.clone());
                 }
                 let started = std::env::current_exe()
@@ -850,21 +941,19 @@ impl RilesApp {
                 self.dialog = Some(Dialog::Settings(SettingsPage::General));
             }
             Action::OpenTerminal => {
-                if !self.pane().is_home() {
+                if !self.pane().is_virtual() {
                     self.tasks.open_terminal(self.pane().current.clone());
                 }
             }
             Action::Pin(folder) => {
-                let mut pinned = self.pinned();
-                if !pinned.contains(&folder) {
-                    pinned.push(folder);
+                if !pane::is_virtual(&folder) && !self.pins.contains(&folder) {
+                    self.pins.push(folder.clone());
+                    self.tasks.data(Request::Pin(folder));
                 }
-                self.settings.pinned = Some(pinned);
             }
             Action::Unpin(folder) => {
-                let mut pinned = self.pinned();
-                pinned.retain(|p| *p != folder);
-                self.settings.pinned = Some(pinned);
+                self.pins.retain(|p| *p != folder);
+                self.tasks.data(Request::Unpin(folder));
             }
             Action::ToggleSection(name) => {
                 let collapsed = &mut self.settings.collapsed;
@@ -885,6 +974,26 @@ impl RilesApp {
                 self.run(operation);
             }
             Action::DismissError => self.error = None,
+            Action::Undo => self.run(Operation::Undo),
+            Action::Redo => self.run(Operation::Redo),
+            Action::Archive(action) => self.archive(action),
+            Action::Git(action) => self.git(action),
+            Action::SetTag { id, on } => {
+                let paths = self.pane().selected_paths();
+                self.tasks.data(Request::SetTag { paths, id, on });
+            }
+            Action::ClearTags => {
+                let paths = self.pane().selected_paths();
+                self.tasks.data(Request::ClearTags(paths));
+            }
+            Action::OpenItem(path) => self.tasks.open_item(path),
+            Action::RemoveRecent(path) => self.tasks.data(Request::RemoveRecent(path)),
+            Action::ClearRecent => self.tasks.data(Request::ClearRecent),
+            Action::CancelJob(id) => {
+                if let Some(job) = self.jobs.iter().find(|job| job.id == id) {
+                    job.cancel.cancel();
+                }
+            }
         }
     }
 
@@ -914,6 +1023,7 @@ impl RilesApp {
                             pane.sort();
                         }
                         pane.select_listed();
+                        self.listed(id);
                     }
                     Err(error) => {
                         pane.entries.clear();
@@ -972,7 +1082,11 @@ impl RilesApp {
                 folder,
                 created,
                 errors,
+                changes,
             } => {
+                if !changes.is_empty() {
+                    self.tasks.data(Request::Changed(changes));
+                }
                 self.pending_operations -= 1;
                 if !errors.is_empty() {
                     self.error = Some(errors.join("; "));
@@ -1011,6 +1125,7 @@ impl RilesApp {
                 }
             }
             Message::Error(error) => self.error = Some(error),
+            other => self.handle_extra(other),
         }
     }
 
@@ -1045,6 +1160,7 @@ impl RilesApp {
             self.handle(message);
         }
         self.icons.poll(&self.ctx);
+        self.next_question();
         let now = Instant::now();
         let mut wake: Option<Duration> = None;
         for tab in &mut self.tabs {
@@ -1106,7 +1222,8 @@ impl eframe::App for RilesApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_state();
         // Closing in the middle of a copy would leave half-written files.
-        if self.pending_operations > 0 && ctx.input(|i| i.viewport().close_requested()) {
+        let busy = self.pending_operations > 0 || !self.jobs.is_empty();
+        if busy && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.error = Some("Still working on files. Close again when it is done.".to_owned());
         }

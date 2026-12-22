@@ -138,12 +138,12 @@ fn breadcrumbs(app: &RilesApp, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<
     if response.on_hover_text("Home").clicked() {
         actions.push(Action::Navigate(pane::home()));
     }
-    if pane::is_home(&current) {
+    if pane::is_virtual(&current) {
         widgets::text_at(
             ui,
             pos2(home.right() + 8.0, y),
             Align2::LEFT_CENTER,
-            "Home",
+            &pane::title(&current),
             widgets::body(ui),
             colors.text,
             rect.width(),

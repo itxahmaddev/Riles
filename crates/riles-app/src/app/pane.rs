@@ -1,9 +1,12 @@
 //! One file view: where it is, what it lists, what is selected. A tab has one or two.
 
+use crate::data::Request;
+use crate::git::RepoInfo;
 use crate::selection::Selection;
 use crate::settings::Layout;
 use crate::tasks::Tasks;
 use riles_core::{Entry, SortKey};
+use riles_git::{Branch, Commit};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,10 +25,29 @@ pub fn is_home(path: &Path) -> bool {
     path.as_os_str() == HOME
 }
 
+/// The "folder" that lists the files with a tag, written as Files writes the search.
+const TAG: &str = "tag:";
+
+pub fn tag_folder(name: &str) -> PathBuf {
+    PathBuf::from(format!("{TAG}{name}"))
+}
+
+pub fn tag_name(path: &Path) -> Option<&str> {
+    path.to_str()?.strip_prefix(TAG)
+}
+
+/// Views that are not folders on disk: nothing can be created or pasted in them.
+pub fn is_virtual(path: &Path) -> bool {
+    is_home(path) || tag_name(path).is_some()
+}
+
 /// The name shown on tabs, breadcrumbs and column headers.
 pub fn title(path: &Path) -> String {
     if is_home(path) {
         return "Home".to_owned();
+    }
+    if let Some(name) = tag_name(path) {
+        return format!("Tag: {name}");
     }
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -50,10 +72,13 @@ pub fn typed_path(current: &Path, text: &str) -> Option<PathBuf> {
     if text.eq_ignore_ascii_case("home") && is_home(current) {
         return Some(home());
     }
+    if tag_name(Path::new(text)).is_some() {
+        return Some(PathBuf::from(text));
+    }
     // "C:" alone means "the current folder on C", which is never what the user wants here.
     let path = if cfg!(windows) && text.len() == 2 && text.ends_with(':') {
         PathBuf::from(format!("{text}\\"))
-    } else if is_home(current) {
+    } else if is_virtual(current) {
         dirs::home_dir().unwrap_or_default().join(text)
     } else {
         current.join(text)
@@ -104,6 +129,15 @@ pub struct Pane {
 
     /// The leftmost folder of the columns layout.
     pub column_root: PathBuf,
+    /// The repository the folder is in, once known.
+    pub git: Option<RepoInfo>,
+    pub commits: HashMap<PathBuf, Commit>,
+    /// The repository's branches, read when the branch menu is opened.
+    pub branches: Option<Vec<Branch>>,
+    pub git_cancel: Option<Arc<AtomicBool>>,
+    /// The pending question about how this folder was left.
+    pub view_request: u64,
+
     /// Listings of the folders left of the current one.
     pub columns: HashMap<PathBuf, Vec<Entry>>,
 }
@@ -135,10 +169,42 @@ impl Pane {
             scroll_to_row: None,
             scroll_to_top: false,
             stride: Cell::new(1),
+            git: None,
+            commits: HashMap::new(),
+            branches: None,
+            git_cancel: None,
+            view_request: 0,
             columns: HashMap::new(),
         };
+        pane.ask_view(tasks);
         pane.reload(tasks);
         pane
+    }
+
+    /// Asks how this folder was left; the answer arrives later.
+    pub fn ask_view(&mut self, tasks: &Tasks) {
+        if is_virtual(&self.current) {
+            self.view_request = 0;
+            return;
+        }
+        self.view_request = tasks.next_id();
+        tasks.data(Request::GetLayout {
+            id: self.view_request,
+            folder: self.current.clone(),
+        });
+    }
+
+    pub fn forget_git(&mut self) {
+        if let Some(cancel) = self.git_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.git = None;
+        self.commits.clear();
+        self.branches = None;
+    }
+
+    pub fn is_virtual(&self) -> bool {
+        is_virtual(&self.current)
     }
 
     pub fn is_home(&self) -> bool {
@@ -195,7 +261,7 @@ impl Pane {
 
     /// The folders shown as their own column left of the current one, outermost first.
     pub fn column_ancestors(&self) -> Vec<PathBuf> {
-        if self.layout != Layout::Columns || self.is_home() || self.search.is_some() {
+        if self.layout != Layout::Columns || self.is_virtual() || self.search.is_some() {
             return Vec::new();
         }
         let mut folders: Vec<PathBuf> = self
@@ -238,6 +304,14 @@ impl Pane {
             return;
         }
         self.loading = true;
+        if let Some(name) = tag_name(&self.current) {
+            tasks.data(Request::ListTag {
+                id: self.listing_id,
+                name: name.to_owned(),
+                sorted_by: (self.sort_key, self.ascending),
+            });
+            return;
+        }
         tasks.list(
             self.listing_id,
             self.current.clone(),
@@ -257,6 +331,8 @@ impl Pane {
         self.list_error = None;
         self.scroll_to_row = None;
         self.scroll_to_top = true;
+        self.forget_git();
+        self.ask_view(tasks);
         self.reload(tasks);
     }
 
@@ -325,7 +401,13 @@ impl Pane {
             self.leave_search(tasks);
             return;
         }
-        if self.is_home() {
+        if let Some(name) = query.strip_prefix(TAG) {
+            let folder = tag_folder(name.trim());
+            self.search_text.clear();
+            self.navigate(folder, tasks);
+            return;
+        }
+        if self.is_virtual() {
             // Searching from Home looks through the user's own files.
             self.current = dirs::home_dir().unwrap_or_else(|| self.current.clone());
             self.path_text = display_path(&self.current);

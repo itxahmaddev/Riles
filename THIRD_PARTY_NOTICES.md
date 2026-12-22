@@ -13,10 +13,13 @@ of each file. The material listed here comes from MIT-licensed files.
 | --- | --- | --- |
 | `crates/riles-app/src/icon_data.rs` (icon path data) | `src/Files.App.Controls/ThemedIcon/Styles/Icons.*.xaml` | MIT |
 | `crates/riles-app/src/theme.rs` (some colors and sizes) | `src/Files.App/App.xaml`, `src/Files.App.Controls/ThemedIcon/ThemedIcon.ThemeResources.xaml` | MIT |
+| `crates/riles-data/src/tags.rs` (ids, names and colors of the four default tags) | `src/Files.App/Services/Settings/FileTagsSettingsService.cs` | MIT |
+| `crates/riles-data/src/layout.rs` (column identifier strings and default widths, kept for compatibility) | `src/Files.App/Data/Items/DetailsLayoutColumnIds.cs` and related column definitions | MPL-2.0 (names and values only; no code) |
 
-The layout of the window, the command names and the keyboard shortcuts follow the behavior of
-Files. No MPL-2.0 source file, and no Files logo, image or store badge, is included in this part
-of Riles. The application icon is covered separately in the Credits section of `README.md`.
+The layout of the window, the command names, the keyboard shortcuts and the behavior of
+archives, Git, tags and undo follow the behavior of Files. No MPL-2.0 source code is copied or
+translated into Riles, and no Files logo, image or store badge is included in this part of Riles.
+The only material listed above that comes from MPL-2.0 files is the column names and widths. The application icon is covered separately in the Credits section of `README.md`.
 
 ### MIT License (Files)
 

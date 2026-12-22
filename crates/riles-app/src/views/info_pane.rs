@@ -1,12 +1,13 @@
 //! The details and preview pane.
 
+use super::features;
 use super::widgets::{self, icon_at};
 use crate::app::{Action, RilesApp, pane};
 use crate::{format, icon_data, theme};
 use eframe::egui::{self, Label, RichText, Sense, TextureHandle, vec2};
 use riles_core::Entry;
 
-pub fn show(app: &RilesApp, ui: &mut egui::Ui, _actions: &mut Vec<Action>) {
+pub fn show(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     let pane = app.pane();
     ui.set_min_size(ui.available_size());
     egui::ScrollArea::vertical()
@@ -18,7 +19,7 @@ pub fn show(app: &RilesApp, ui: &mut egui::Ui, _actions: &mut Vec<Action>) {
                 .show(ui, |ui| {
                     let mut selected = pane.selected();
                     match (selected.next(), selected.next()) {
-                        (Some(entry), None) => item(app, ui, entry),
+                        (Some(entry), None) => item(app, ui, entry, actions),
                         (Some(_), Some(_)) => {
                             let count = pane.selection.len();
                             ui.heading(format!("{count} items selected"));
@@ -34,7 +35,7 @@ pub fn show(app: &RilesApp, ui: &mut egui::Ui, _actions: &mut Vec<Action>) {
         });
 }
 
-fn item(app: &RilesApp, ui: &mut egui::Ui, entry: &Entry) {
+fn item(app: &RilesApp, ui: &mut egui::Ui, entry: &Entry, actions: &mut Vec<Action>) {
     let colors = theme::colors(ui.visuals());
     let width = ui.available_width();
     let text = app
@@ -76,6 +77,23 @@ fn item(app: &RilesApp, ui: &mut egui::Ui, entry: &Entry) {
     ui.add(Label::new(RichText::new(&entry.name).heading()).wrap());
     ui.add_space(8.0);
     details(ui, entry);
+    if app.tags.is_empty() {
+        return;
+    }
+    ui.label(RichText::new("Tags").small().weak());
+    let tags = app.tags_of(&entry.path);
+    for tag in &app.tags {
+        let mut on = tags.iter().any(|t| t.id == tag.id);
+        ui.horizontal(|ui| {
+            features::dot(ui, tag);
+            if ui.checkbox(&mut on, &tag.name).changed() {
+                actions.push(Action::SetTag {
+                    id: tag.id.clone(),
+                    on,
+                });
+            }
+        });
+    }
 }
 
 /// Draws `texture` centered in `rect` without enlarging or distorting it.

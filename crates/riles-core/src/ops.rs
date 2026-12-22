@@ -18,6 +18,60 @@ fn check_name(name: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Renames without ever replacing: it fails if `to` exists, even if it appeared just now.
+/// (`fs::rename` would replace a file.)
+#[cfg(windows)]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let (from, to) = (wide(from)?, wide(to)?);
+    // SAFETY: both strings are terminated and live through the call.
+    match unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// Copies one file, failing if `to` exists.
+#[cfg(windows)]
+fn copy_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::CopyFileW;
+    let (from, to) = (wide(from)?, wide(to)?);
+    // SAFETY: both strings are terminated and live through the call.
+    match unsafe { CopyFileW(from.as_ptr(), to.as_ptr(), 1) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// A terminated UTF-16 path; `absolute` also lifts the 260 character limit where possible.
+#[cfg(windows)]
+fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let path = std::path::absolute(path)?;
+    let text = path.as_os_str();
+    let mut wide: Vec<u16> = text.encode_wide().collect();
+    let drive = wide.get(1) == Some(&u16::from(b':'));
+    if wide.len() >= 240 && drive {
+        wide.splice(0..0, r"\\?\".encode_utf16());
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+#[cfg(not(windows))]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    if to.symlink_metadata().is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(from, to)
+}
+
+#[cfg(not(windows))]
+fn copy_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = fs::File::open(from)?;
+    io::copy(&mut source, &mut fs::File::create_new(to)?).map(drop)
+}
+
 /// Returns `folder/name`, or `folder/name (2)` and so on if it is taken.
 fn free_path(folder: &Path, name: &Path) -> PathBuf {
     let mut candidate = folder.join(name);
@@ -46,17 +100,8 @@ pub fn create_folder(parent: &Path, name: &str) -> io::Result<PathBuf> {
 pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     check_name(new_name)?;
     let target = path.with_file_name(new_name);
-    let same_item = path
-        .file_name()
-        .is_some_and(|old| old.to_string_lossy().to_lowercase() == new_name.to_lowercase());
-    // fs::rename replaces existing files on Windows, so check first.
-    if !same_item && target.symlink_metadata().is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "That name is already used",
-        ));
-    }
-    fs::rename(path, &target)?;
+    // A change of letter case only is allowed: the "existing" item is this one.
+    rename_no_replace(path, &target)?;
     Ok(target)
 }
 
@@ -93,7 +138,7 @@ fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
             copy_tree(&item.path(), &target.join(item.file_name()))?;
         }
     } else {
-        fs::copy(source, target)?;
+        copy_no_replace(source, target)?;
     }
     Ok(())
 }
@@ -109,7 +154,7 @@ pub fn move_into(source: &Path, folder: &Path) -> io::Result<PathBuf> {
         return Ok(source.to_path_buf());
     }
     let target = destination_for(source, folder)?;
-    match fs::rename(source, &target) {
+    match rename_no_replace(source, &target) {
         Ok(()) => Ok(target),
         // Another drive: copy everything, and remove the source only if that fully worked.
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {

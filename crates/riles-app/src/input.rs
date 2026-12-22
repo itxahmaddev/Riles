@@ -1,6 +1,6 @@
 //! Keyboard and mouse shortcuts, matching the ones Files uses.
 
-use crate::app::{Action, Cursor};
+use crate::app::{Action, ArchiveAction, Cursor};
 use crate::settings::Layout;
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton};
 
@@ -113,6 +113,10 @@ fn view_action(key: Key, m: Modifiers, repeat: bool) -> Option<Action> {
         Key::F5 => Some(Action::Refresh),
         Key::R if m.command => Some(Action::Refresh),
         Key::A if m.command => Some(Action::SelectAll),
+        Key::Z if m.command && !m.shift && !m.alt => Some(Action::Undo),
+        Key::Y if m.command && !m.shift && !m.alt => Some(Action::Redo),
+        Key::E if m.command && m.shift => Some(Action::Archive(ArchiveAction::ExtractSmart)),
+        Key::E if m.command && !m.alt => Some(Action::Archive(ArchiveAction::AskExtract)),
         Key::N if m.command && m.shift => Some(Action::AskNewFolder),
         Key::C if m.command && m.shift => Some(Action::CopyPath),
         Key::V if m.command && m.shift => Some(Action::PasteIntoSelection),

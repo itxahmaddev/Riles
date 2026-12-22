@@ -3233,8 +3233,13 @@ dependencies = [
  "egui_extras",
  "image",
  "open",
+ "riles-archive",
  "riles-core",
+ "riles-data",
+ "riles-git",
+ "tempfile",
  "windows",
+ "windows-core",
  "winresource",
 ]
 
@@ -3259,6 +3264,7 @@ version = "0.1.0"
 dependencies = [
  "rayon",
  "trash",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

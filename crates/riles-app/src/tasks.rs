@@ -1,9 +1,17 @@
 //! Background threads. The UI sends requests here and reads `Message`s back, so it never waits
 //! on the disk.
 
+use crate::data::{self, FolderView, Snapshot};
+use crate::git::RepoInfo;
+use crate::jobs::Outcome;
+use crate::recycle::RecycleBin;
 use crate::shell::{self, Drive};
 use eframe::egui;
 use riles_core::{Entry, SortKey};
+use riles_data::Store;
+use riles_data::history::{self, History, Shell};
+use riles_git::{Branch, Commit};
+use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,7 +46,46 @@ pub enum Message {
         /// Items that now exist because of the operation.
         created: Vec<PathBuf>,
         errors: Vec<String>,
+        /// Items renamed or moved (`Some`) or sent away (`None`).
+        changes: Vec<(PathBuf, Option<PathBuf>)>,
     },
+    Data(Snapshot),
+    /// How the folder was left, if the user ever changed it.
+    FolderView {
+        id: u64,
+        view: Option<FolderView>,
+    },
+    Repo {
+        id: u64,
+        info: Option<RepoInfo>,
+    },
+    Commits {
+        id: u64,
+        found: HashMap<PathBuf, Commit>,
+    },
+    Branches {
+        repo: PathBuf,
+        list: Vec<Branch>,
+    },
+    JobProgress {
+        id: u64,
+        detail: String,
+        fraction: Option<f32>,
+    },
+    JobDone {
+        id: u64,
+        outcome: Box<Outcome>,
+    },
+    /// What the extract dialog needs to know about the archives.
+    Probed {
+        archives: Vec<PathBuf>,
+        encrypted: bool,
+        /// The guessed encoding of old zip names, if any need one.
+        encoding: Option<String>,
+    },
+    /// A folder to show.
+    GoTo(PathBuf),
+    Opened(PathBuf),
     Drives(Vec<Drive>),
     Wsl(Vec<String>),
     Recent(Vec<Entry>),
@@ -65,6 +112,8 @@ pub enum Operation {
         name: String,
     },
     Trash(Vec<PathBuf>),
+    Undo,
+    Redo,
     Copy {
         sources: Vec<PathBuf>,
         folder: PathBuf,
@@ -77,13 +126,13 @@ pub enum Operation {
 
 /// Sends messages to the UI and wakes it up.
 #[derive(Clone)]
-struct Reply {
+pub struct Reply {
     sender: Sender<Message>,
     ctx: egui::Context,
 }
 
 impl Reply {
-    fn send(&self, message: Message) {
+    pub fn send(&self, message: Message) {
         // Sending only fails while the app is shutting down.
         let _ = self.sender.send(message);
         self.ctx.request_repaint();
@@ -93,7 +142,8 @@ impl Reply {
 pub struct Tasks {
     reply: Reply,
     messages: Receiver<Message>,
-    operations: Sender<Operation>,
+    operations: Sender<Work>,
+    data: Sender<data::Request>,
     last_id: AtomicU64,
 }
 
@@ -103,16 +153,30 @@ impl Tasks {
         let reply = Reply { sender, ctx };
         let (operations, queue) = mpsc::channel();
         let worker = reply.clone();
-        // One worker, so two operations can never race for the same free file name.
+        // One worker, so two operations can never race for the same free file name, and
+        // the undo history has one owner.
         thread::spawn(move || {
-            for operation in queue {
-                worker.send(run(operation));
+            let mut history = None;
+            for work in queue {
+                match work {
+                    Work::Open(store) => match History::open(&store) {
+                        Ok(opened) => history = Some(opened),
+                        Err(error) => worker.send(Message::Error(format!(
+                            "Undo history is unavailable: {error}"
+                        ))),
+                    },
+                    Work::Run(operation) => worker.send(run(operation, history.as_mut())),
+                }
             }
         });
+        let (data, requests) = mpsc::channel();
+        let replies = reply.clone();
+        thread::spawn(move || data::serve(requests, replies));
         Self {
             reply,
             messages,
             operations,
+            data,
             last_id: AtomicU64::new(0),
         }
     }
@@ -127,10 +191,78 @@ impl Tasks {
     }
 
     pub fn operate(&self, operation: Operation) {
-        let _ = self.operations.send(operation);
+        let _ = self.operations.send(Work::Run(operation));
     }
 
-    fn spawn(&self, work: impl FnOnce(&Reply) + Send + 'static) {
+    pub fn data(&self, request: data::Request) {
+        let _ = self.data.send(request);
+    }
+
+    /// Opens the stores in `store`: tags, pins, recents, layouts and the undo history.
+    pub fn open_store(
+        &self,
+        store: Store,
+        pins: Vec<PathBuf>,
+        default_layout: crate::settings::Layout,
+    ) {
+        let _ = self.operations.send(Work::Open(store.clone()));
+        self.data(data::Request::Open {
+            store,
+            pins,
+            default_layout,
+        });
+    }
+
+    /// Reads the tags of listed items, which means opening each one.
+    pub fn read_tags(&self, paths: Vec<PathBuf>) {
+        let data = self.data.clone();
+        self.spawn(move |_| {
+            // Drives without streams simply have no tags.
+            let found = paths
+                .into_iter()
+                .filter_map(|path| {
+                    let ids = riles_data::tags::read_file_tags(&path).ok()?;
+                    Some((path, ids))
+                })
+                .collect();
+            let _ = data.send(data::Request::TagsRead(found));
+        });
+    }
+
+    /// What the extract dialog needs to know, which means reading the archives.
+    pub fn probe(&self, archives: Vec<PathBuf>) {
+        self.spawn(move |reply| {
+            let encrypted = archives
+                .iter()
+                .any(|a| riles_archive::is_encrypted(a).unwrap_or(false));
+            let encoding = archives.iter().find_map(|a| {
+                riles_archive::detect_encoding(a)
+                    .ok()
+                    .flatten()
+                    .map(str::to_owned)
+            });
+            reply.send(Message::Probed {
+                archives,
+                encrypted,
+                encoding,
+            });
+        });
+    }
+
+    /// Shows a folder, or opens a file with its app.
+    pub fn open_item(&self, path: PathBuf) {
+        self.spawn(move |reply| {
+            if path.is_dir() {
+                reply.send(Message::GoTo(path));
+            } else if let Err(error) = open::that_detached(&path) {
+                reply.send(Message::Error(describe(&path, &error)));
+            } else {
+                reply.send(Message::Opened(path));
+            }
+        });
+    }
+
+    pub fn spawn(&self, work: impl FnOnce(&Reply) + Send + 'static) {
         let reply = self.reply.clone();
         thread::spawn(move || work(&reply));
     }
@@ -305,48 +437,149 @@ fn create_file(parent: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn run(operation: Operation) -> Message {
-    let mut created = Vec::new();
-    let mut errors = Vec::new();
-    let mut record = |source: &Path, result: io::Result<PathBuf>| match result {
-        Ok(path) => created.push(path),
-        Err(error) => errors.push(describe(source, &error)),
-    };
-    let folder = match operation {
+enum Work {
+    Open(Store),
+    Run(Operation),
+}
+
+#[derive(Default)]
+struct Done {
+    folder: Option<PathBuf>,
+    created: Vec<PathBuf>,
+    errors: Vec<String>,
+    changes: Vec<(PathBuf, Option<PathBuf>)>,
+}
+
+impl Done {
+    fn message(self) -> Message {
+        Message::OperationDone {
+            folder: self.folder,
+            created: self.created,
+            errors: self.errors,
+            changes: self.changes,
+        }
+    }
+
+    fn record(&mut self, source: &Path, result: io::Result<PathBuf>) -> Option<PathBuf> {
+        match result {
+            Ok(path) => {
+                self.created.push(path.clone());
+                Some(path)
+            }
+            Err(error) => {
+                self.errors.push(describe(source, &error));
+                None
+            }
+        }
+    }
+
+    fn step(&mut self, report: history::Report) {
+        for (from, to) in &report.changes {
+            // Undoing a copy leaves the original alone, so nothing has moved away from it.
+            self.created.extend(to.clone());
+            self.folder = to
+                .as_deref()
+                .or(Some(from))
+                .and_then(Path::parent)
+                .map(Path::to_path_buf);
+        }
+        self.errors.extend(
+            report
+                .failures
+                .iter()
+                .map(|(path, error)| describe(path, error)),
+        );
+        if let Some(error) = report.save_error {
+            self.errors
+                .push(format!("Could not save the undo history: {error}"));
+        }
+        self.changes = report.changes;
+    }
+}
+
+fn run(operation: Operation, history: Option<&mut History>) -> Message {
+    run_with(operation, history, &RecycleBin).message()
+}
+
+fn run_with(operation: Operation, history: Option<&mut History>, shell: &dyn Shell) -> Done {
+    use history::Operation as Entry;
+    let mut done = Done::default();
+    let entry = match operation {
         Operation::NewFolder { parent, name } => {
-            record(Path::new(&name), riles_core::create_folder(&parent, &name));
-            Some(parent)
+            done.record(Path::new(&name), riles_core::create_folder(&parent, &name));
+            done.folder = Some(parent);
+            Entry::create_new(done.created.clone())
         }
         Operation::NewFile { parent, name } => {
-            record(Path::new(&name), create_file(&parent, &name));
-            Some(parent)
+            done.record(Path::new(&name), create_file(&parent, &name));
+            done.folder = Some(parent);
+            Entry::create_new(done.created.clone())
         }
         Operation::Rename { path, name } => {
-            record(&path, riles_core::rename(&path, &name));
-            path.parent().map(Path::to_path_buf)
+            done.folder = path.parent().map(Path::to_path_buf);
+            if let Some(new) = done.record(&path, riles_core::rename(&path, &name)) {
+                done.changes.push((path, Some(new)));
+            }
+            Entry::rename(moved(&done))
         }
         Operation::Trash(paths) => {
-            if let Err(error) = riles_core::trash_items(&paths) {
-                errors.push(format!("Could not move to the Recycle Bin: {error}"));
+            let mut pairs = Vec::new();
+            for path in paths {
+                match shell.recycle(&path) {
+                    Ok(binned) => {
+                        done.changes.push((path.clone(), None));
+                        pairs.push((path, binned));
+                    }
+                    Err(error) => done.errors.push(describe(&path, &error)),
+                }
             }
-            None
+            Entry::recycle(pairs)
         }
         Operation::Copy { sources, folder } => {
-            for source in &sources {
-                record(source, riles_core::copy_into(source, &folder));
+            let mut pairs = Vec::new();
+            for source in sources {
+                if let Some(copy) = done.record(&source, riles_core::copy_into(&source, &folder)) {
+                    pairs.push((source, copy));
+                }
             }
-            Some(folder)
+            done.folder = Some(folder);
+            Entry::copy(pairs)
         }
         Operation::Move { sources, folder } => {
-            for source in &sources {
-                record(source, riles_core::move_into(source, &folder));
+            for source in sources {
+                if let Some(new) = done.record(&source, riles_core::move_into(&source, &folder))
+                    && new != source
+                {
+                    done.changes.push((source, Some(new)));
+                }
             }
-            Some(folder)
+            done.folder = Some(folder);
+            Entry::move_items(moved(&done))
+        }
+        step @ (Operation::Undo | Operation::Redo) => {
+            let report = history.and_then(|history| match step {
+                Operation::Undo => history.undo(shell),
+                _ => history.redo(shell),
+            });
+            if let Some(report) = report {
+                done.step(report);
+            }
+            return done;
         }
     };
-    Message::OperationDone {
-        folder,
-        created,
-        errors,
+    if let Some(history) = history
+        && let Err(error) = history.add(entry)
+    {
+        done.errors
+            .push(format!("Could not save the undo history: {error}"));
     }
+    done
+}
+
+/// The `(old, new)` pairs of a rename or move.
+fn moved(done: &Done) -> Vec<(PathBuf, PathBuf)> {
+    done.changes
+        .iter()
+        .filter_map(|(old, new)| Some((old.clone(), new.clone()?)))
+        .collect()
 }

@@ -14,8 +14,13 @@ Riles is a file manager for Windows, written in Rust with [egui](https://github.
 - Home page with quick access, drives and recent files
 - Details, List, Grid and Columns layouts, with a preview pane
 - Search the current folder and its subfolders
+- Compress to ZIP or 7z (with a password if wanted) and extract ZIP, 7z, TAR and GZ archives, with progress and cancel
+- Git: branch and changes in the status bar, status and last commit columns, fetch, pull, push, sync, init, clone, and creating, switching and deleting branches. Uses your installed `git`; opening a folder never fetches
+- Tags on files and folders, with a sidebar section, tag views and a Home widget
+- Pinned folders, recent files and a layout and sort order remembered for each folder
+- Undo and redo of rename, copy, move, create and delete to the Recycle Bin
 - Light and dark themes, saved settings
-- Create, rename, copy, cut, paste and delete to the Recycle Bin; existing items are not overwritten
+- Create, rename, copy, cut, paste and delete to the Recycle Bin; existing items are not overwritten, and an item that cannot go to the Recycle Bin is left in place
 
 ## Keyboard shortcuts
 
@@ -31,9 +36,14 @@ Riles is a file manager for Windows, written in Rust with [egui](https://github.
 | `Delete` | Move to the Recycle Bin |
 | `Ctrl` + `C` / `X` / `V` | Copy / cut / paste |
 | `Ctrl` + `Shift` + `N` | New folder |
+| `Ctrl` + `Z` / `Y` | Undo / redo |
+| `Ctrl` + `E` | Extract files |
+| `Ctrl` + `Shift` + `E` | Extract here (smart) |
 | `F5` | Refresh |
 
 ## Build from source
+
+Git features need [Git](https://git-scm.com/) on your `PATH`.
 
 You need Windows, a recent stable [Rust toolchain](https://rustup.rs/) and the Microsoft C++ Build Tools.
 
@@ -56,16 +66,20 @@ The result is `target\release\riles.exe`.
 | --- | --- |
 | `crates/riles-core` | Folder listing, sorting, search and file operations |
 | `crates/riles-app` | The egui desktop app; builds the `riles` binary |
-| `crates/riles-archive` | ZIP and 7z engine (not yet used by the app) |
-| `crates/riles-git` | Git engine (not yet used by the app) |
-| `crates/riles-data` | Tags, pins, recents and undo history (not yet used by the app) |
+| `crates/riles-archive` | ZIP, 7z, TAR and GZ engine |
+| `crates/riles-git` | Git engine, driving the installed `git` |
+| `crates/riles-data` | Tags, pins, recents, folder layouts and undo history |
 | `assets` | Logo, icon and the script that generates them |
 
 ## Roadmap
 
-Riles does not yet have everything Files has. [docs/PARITY.md](docs/PARITY.md) lists features one by one (it predates the latest interface update). Still missing from the app:
+Riles does not yet have everything Files has. [docs/PARITY.md](docs/PARITY.md) lists features one by one (sections outside archives, undo, tags and Git predate the latest changes). Still missing from the app:
 
-- [ ] Archive, Git, tag and undo/redo support in the interface
+- [ ] Browsing inside archives; choosing split size for new archives
+- [ ] Creating, editing and deleting tags; tag search and grouping
+- [ ] Progress and cancel for copy, move and delete
+- [ ] Permanent delete and browsing the Recycle Bin
+- [ ] GitHub sign-in (Git uses your own credential helper or SSH key)
 - [ ] Drag and drop, and file copy/paste with Explorer
 - [ ] Explorer context menus and Open/Save dialogs
 - [ ] FTP and cloud features

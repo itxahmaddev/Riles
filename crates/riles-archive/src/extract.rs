@@ -319,6 +319,21 @@ pub enum ExtractHere {
     ChildFolder,
 }
 
+/// Removes `folder` and the folders inside it that hold no files, such as what a failed
+/// extraction leaves behind. Anything that is not an empty folder stays.
+pub fn remove_empty_folders(folder: &Path) {
+    if let Ok(entries) = fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            // `file_type` does not follow links, so this never leaves `folder`.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                remove_empty_folders(&entry.path());
+            }
+        }
+    }
+    // Fails, as intended, on a folder that still holds something.
+    let _ = fs::remove_dir(folder);
+}
+
 /// Creates a new folder `parent/name`, or `parent/name (2)` and so on.
 pub fn unique_dir(parent: &Path, name: &str) -> Result<PathBuf> {
     for index in 1.. {
@@ -370,7 +385,7 @@ pub fn extract_here(
     let result = extract(archive, &destination, options, cancel, progress);
     if result.is_err() && created {
         // Removes the new folder only if nothing was extracted into it.
-        let _ = fs::remove_dir(&destination);
+        remove_empty_folders(&destination);
     }
     result
 }

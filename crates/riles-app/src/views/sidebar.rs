@@ -1,5 +1,6 @@
 //! The sidebar: Home, then the sections Files shows, then Settings.
 
+use super::features;
 use super::widgets::{self, highlight, icon_at, menu_item};
 use crate::app::{Action, RilesApp, pane};
 use crate::icons::{Icon, own};
@@ -68,6 +69,25 @@ fn sections(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         }
     }
 
+    if !app.tags.is_empty() && section(app, ui, actions, "Tags") {
+        for tag in &app.tags {
+            let folder = pane::tag_folder(&tag.name);
+            // No picture; the tag's color is drawn in its place.
+            let response = item(ui, &BLANK, &tag.name, *current == folder);
+            ui.painter().circle_filled(
+                pos2(response.rect.left() + 26.0, response.rect.center().y),
+                6.0,
+                features::tag_color(tag),
+            );
+            if response.clicked() {
+                actions.push(Action::Navigate(folder.clone()));
+            }
+            if response.middle_clicked() {
+                actions.push(Action::NewTabAt(folder));
+            }
+        }
+    }
+
     let local: Vec<_> = app.drives.iter().filter(|d| !d.network).collect();
     if section(app, ui, actions, "Drives") {
         for drive in local {
@@ -123,6 +143,11 @@ fn folder_entries(ui: &mut egui::Ui, actions: &mut Vec<Action>, folder: &Path) {
         actions.push(Action::OpenInOtherPane(folder.to_path_buf()));
     }
 }
+
+const BLANK: Icon = Icon {
+    size: 16.0,
+    layers: &[],
+};
 
 /// A sidebar row that leads to a folder.
 fn place(

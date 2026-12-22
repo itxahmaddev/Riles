@@ -46,6 +46,7 @@ impl Harness {
             self.frame(Vec::new());
             let busy = self.app.pane().loading
                 || self.app.pending_operations > 0
+                || !self.app.jobs.is_empty()
                 || self.app.pane().search_due.is_some()
                 || self.app.pane().search.as_ref().is_some_and(|s| s.running);
             if !busy {
@@ -90,6 +91,9 @@ impl Drop for Harness {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
+
+#[cfg(windows)]
+mod features;
 
 #[test]
 fn keyboard_navigation_and_stale_listings() {

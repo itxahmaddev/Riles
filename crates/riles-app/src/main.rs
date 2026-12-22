@@ -5,10 +5,14 @@
 
 mod app;
 mod commands;
+mod data;
 mod format;
+mod git;
 mod icon_data;
 mod icons;
 mod input;
+mod jobs;
+mod recycle;
 mod selection;
 mod settings;
 mod shell;
@@ -60,6 +64,10 @@ fn main() -> eframe::Result {
             let mut app = app::RilesApp::new(cc.egui_ctx.clone(), start);
             if let Some(file) = settings::Settings::default_file() {
                 app.use_settings_file(file);
+            }
+            match riles_data::Store::open_default() {
+                Ok(store) => app.use_store(store),
+                Err(error) => app.error = Some(format!("Riles cannot save its data: {error}")),
             }
             Ok(Box::new(app))
         }),

@@ -23,7 +23,7 @@ pub use compress::{
 };
 pub use extract::{
     Conflict, ExtractHere, ExtractOptions, ExtractReport, extract, extract_here, here_destination,
-    unique_dir,
+    remove_empty_folders, unique_dir,
 };
 pub use names::{
     Format, archive_name_for, can_compress, can_decompress, child_folder_name, is_archive_path,

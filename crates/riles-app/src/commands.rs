@@ -1,7 +1,8 @@
 //! The commands offered by the command palette.
 
-use crate::app::Action;
+use crate::app::{Action, ArchiveAction, GitAction};
 use crate::settings::Layout;
+use riles_archive::WriteFormat;
 
 pub struct Command {
     pub name: &'static str,
@@ -41,6 +42,58 @@ commands![
     ("Rename", "F2", Action::AskRename),
     ("Delete", "Del", Action::Trash),
     ("Select all", "Ctrl+A", Action::SelectAll),
+    ("Undo", "Ctrl+Z", Action::Undo),
+    ("Redo", "Ctrl+Y", Action::Redo),
+    (
+        "Compress to ZIP",
+        "",
+        Action::Archive(ArchiveAction::Compress(WriteFormat::Zip))
+    ),
+    (
+        "Compress to 7z",
+        "",
+        Action::Archive(ArchiveAction::Compress(WriteFormat::SevenZip))
+    ),
+    (
+        "Create archive",
+        "",
+        Action::Archive(ArchiveAction::AskCompress)
+    ),
+    (
+        "Extract files",
+        "Ctrl+E",
+        Action::Archive(ArchiveAction::AskExtract)
+    ),
+    (
+        "Extract here",
+        "",
+        Action::Archive(ArchiveAction::ExtractHere)
+    ),
+    (
+        "Extract here (smart)",
+        "Ctrl+Shift+E",
+        Action::Archive(ArchiveAction::ExtractSmart)
+    ),
+    (
+        "Extract to new folder",
+        "",
+        Action::Archive(ArchiveAction::ExtractToFolder)
+    ),
+    ("Git: Fetch", "", Action::Git(GitAction::Fetch)),
+    ("Git: Pull", "", Action::Git(GitAction::Pull)),
+    ("Git: Push", "", Action::Git(GitAction::Push)),
+    ("Git: Sync", "", Action::Git(GitAction::Sync)),
+    (
+        "Git: Initialize repository",
+        "",
+        Action::Git(GitAction::Init)
+    ),
+    (
+        "Git: Clone repository",
+        "",
+        Action::Git(GitAction::AskClone)
+    ),
+    ("Git: New branch", "", Action::Git(GitAction::AskNewBranch)),
     ("Invert selection", "", Action::InvertSelection),
     ("Clear selection", "Esc", Action::ClearSelection),
     ("Properties", "Alt+Enter", Action::Properties),
