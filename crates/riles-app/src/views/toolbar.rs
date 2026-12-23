@@ -3,6 +3,7 @@
 use super::menus;
 use super::widgets::{self, icon_button, menu_button, menu_check, menu_item};
 use crate::app::{Action, RilesApp};
+use crate::location;
 use crate::settings::Layout;
 use crate::{icon_data, theme};
 use eframe::egui::{self, Align, Popup, vec2};
@@ -26,14 +27,22 @@ fn commands(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     let pane = app.pane();
     let folder = !pane.is_virtual();
     let selected = pane.selection.len();
+    let server = location::is_ftp(&pane.current);
+    // Cutting, renaming and deleting do not work inside an archive.
+    let changeable = location::in_archive(&pane.current).is_none();
 
-    ui.add_enabled_ui(folder, |ui| {
+    ui.add_enabled_ui(folder || server, |ui| {
         let new = menu_button(ui, &icon_data::NEW_ITEM, "New", "New item");
-        Popup::menu(&new).show(|ui| menus::new_menu(ui, actions));
+        Popup::menu(&new).show(|ui| menus::new_menu(ui, server, actions));
     });
     ui.separator();
     for (icon, hint, enabled, action) in [
-        (&icon_data::CUT, "Cut (Ctrl+X)", selected > 0, Action::Cut),
+        (
+            &icon_data::CUT,
+            "Cut (Ctrl+X)",
+            selected > 0 && changeable && !server,
+            Action::Cut,
+        ),
         (
             &icon_data::COPY,
             "Copy (Ctrl+C)",
@@ -43,19 +52,19 @@ fn commands(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         (
             &icon_data::PASTE,
             "Paste (Ctrl+V)",
-            folder && app.can_paste(),
+            (folder || server) && app.can_paste(),
             Action::Paste,
         ),
         (
             &icon_data::RENAME,
             "Rename (F2)",
-            selected == 1,
+            selected == 1 && changeable,
             Action::AskRename,
         ),
         (
             &icon_data::DELETE,
             "Delete (Del)",
-            selected > 0,
+            selected > 0 && changeable,
             Action::Trash,
         ),
         (

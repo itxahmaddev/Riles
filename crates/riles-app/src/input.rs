@@ -4,7 +4,8 @@ use crate::app::{Action, ArchiveAction, Cursor};
 use crate::settings::Layout;
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton};
 
-pub fn shortcuts(ctx: &egui::Context, dialog_open: bool) -> Vec<Action> {
+/// `pasted_text` remembers that egui already reported the Ctrl+V being held.
+pub fn shortcuts(ctx: &egui::Context, dialog_open: bool, pasted_text: &mut bool) -> Vec<Action> {
     let mut actions = Vec::new();
     if dialog_open {
         return actions;
@@ -33,11 +34,41 @@ pub fn shortcuts(ctx: &egui::Context, dialog_open: bool) -> Vec<Action> {
                         actions.extend(view_action(*key, *modifiers, *repeat));
                     }
                 }
+                // egui turns the press of Ctrl+V into a paste of text, and says nothing
+                // when the clipboard holds only files, as after copying in Explorer. The
+                // release still arrives.
+                Event::Key {
+                    key: Key::V | Key::Insert,
+                    pressed: false,
+                    modifiers,
+                    ..
+                } => {
+                    let done = std::mem::take(pasted_text);
+                    let insert = matches!(
+                        event,
+                        Event::Key {
+                            key: Key::Insert,
+                            ..
+                        }
+                    );
+                    let asked = if insert {
+                        modifiers.shift
+                    } else {
+                        modifiers.command && !modifiers.alt
+                    };
+                    if asked && !done && !typing {
+                        actions.push(paste(!insert && modifiers.shift));
+                    }
+                }
                 _ if typing => {}
                 Event::Copy => actions.push(Action::Copy),
                 // egui also reports Shift+Delete as "cut"; it must not move files by surprise.
                 Event::Cut if !input.modifiers.shift => actions.push(Action::Cut),
-                Event::Paste(text) => actions.push(Action::PasteShortcut(text.clone())),
+                Event::Paste(_) => {
+                    *pasted_text = true;
+                    let selection = input.modifiers.command && input.modifiers.shift;
+                    actions.push(paste(selection));
+                }
                 Event::Text(text)
                     if !input.modifiers.command
                         && !input.modifiers.alt
@@ -50,6 +81,14 @@ pub fn shortcuts(ctx: &egui::Context, dialog_open: bool) -> Vec<Action> {
         }
     });
     actions
+}
+
+fn paste(into_selection: bool) -> Action {
+    if into_selection {
+        Action::PasteIntoSelection
+    } else {
+        Action::Paste
+    }
 }
 
 /// Shortcuts that work even while typing.
@@ -119,7 +158,6 @@ fn view_action(key: Key, m: Modifiers, repeat: bool) -> Option<Action> {
         Key::E if m.command && !m.alt => Some(Action::Archive(ArchiveAction::AskExtract)),
         Key::N if m.command && m.shift => Some(Action::AskNewFolder),
         Key::C if m.command && m.shift => Some(Action::CopyPath),
-        Key::V if m.command && m.shift => Some(Action::PasteIntoSelection),
         Key::H if m.command => Some(Action::ToggleHidden),
         Key::B if m.command && m.shift => Some(Action::ToggleToolbar),
         Key::B if m.command => Some(Action::ToggleSidebar),

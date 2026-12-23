@@ -35,7 +35,11 @@ pub fn show(view: &View, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         for row in first..end.min(pane.visible.len()) {
             let entry = pane.entry(row);
             let rect = place(row);
-            let response = ui.interact(rect, ui.scope_id().with(&entry.path), Sense::click());
+            let response = ui.interact(
+                rect,
+                ui.scope_id().with(&entry.path),
+                Sense::click_and_drag(),
+            );
             widgets::selection_frame(ui, rect, pane.selection.contains(&entry.path), &response);
             let icon = (height - 8.0).min(32.0);
             let picture = Rect::from_center_size(

@@ -7,11 +7,15 @@ mod list;
 
 use super::widgets::{self, icon_at};
 use super::{home, menus};
-use crate::app::{Action, Pane, RilesApp};
+use crate::app::{Action, Pane, RilesApp, pane};
+use crate::dnd::Target;
+use crate::location;
 use crate::settings::Layout;
 use crate::{icon_data, theme};
 use eframe::egui::{self, Rect, Response, Sense, Stroke, TextEdit, Ui, vec2};
 use riles_core::Entry;
+use std::cell::RefCell;
+use std::path::PathBuf;
 
 pub fn show(app: &mut RilesApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     let area = ui.available_rect_before_wrap();
@@ -74,16 +78,36 @@ fn pane(app: &mut RilesApp, index: usize, ui: &mut Ui, actions: &mut Vec<Action>
         pane,
         scroll_row,
         scroll_top,
+        rects: RefCell::default(),
     };
+    let area = ui.available_rect_before_wrap();
+    if pane.search.is_none() && (!pane.is_virtual() || location::is_ftp(&pane.current)) {
+        app.drop_zone(ui, area, Target::Folder(pane.current.clone()));
+    }
 
     // Registered before the items, so they lie on top and this only gets the empty space.
     let background = ui.interact(
         ui.available_rect_before_wrap(),
         ui.scope_id().with("background"),
-        Sense::click(),
+        Sense::click_and_drag(),
     );
     if background.clicked() || background.secondary_clicked() {
         actions.push(Action::ClearSelection);
+    }
+    if background.secondary_clicked() {
+        actions.push(Action::ForgetShellMenu);
+    }
+    let focused = app.tabs[active].focused == index;
+    if background.drag_started_by(egui::PointerButton::Primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        if !focused {
+            actions.push(Action::FocusPane(index));
+        }
+        actions.push(Action::BandStart {
+            origin,
+            keep: ui.input(|i| i.modifiers.command),
+        });
     }
     background.context_menu(|ui| menus::folder_menu(app, pane, ui, actions));
     let center = background.rect.center();
@@ -94,6 +118,9 @@ fn pane(app: &mut RilesApp, index: usize, ui: &mut Ui, actions: &mut Vec<Action>
         Layout::Details | Layout::Columns => details::show(&view, ui, actions),
         Layout::List => list::show(&view, ui, actions),
         Layout::Grid => grid::show(&view, ui, actions),
+    }
+    if focused {
+        band(&view, ui, area, actions);
     }
 
     let searching = pane.search.as_ref().is_some_and(|search| search.running);
@@ -110,6 +137,12 @@ fn pane(app: &mut RilesApp, index: usize, ui: &mut Ui, actions: &mut Vec<Action>
     };
     if pane.loading && pane.visible.is_empty() {
         egui::Spinner::new().paint_at(ui, Rect::from_center_size(center, vec2(32.0, 32.0)));
+        if location::is_ftp(&pane.current) {
+            let at = Rect::from_center_size(center + vec2(0.0, 40.0), vec2(80.0, 24.0));
+            if ui.put(at, egui::Button::new("Cancel")).clicked() {
+                actions.push(Action::StopLoading);
+            }
+        }
     } else if let Some(note) = note {
         ui.painter().text(
             center,
@@ -121,6 +154,37 @@ fn pane(app: &mut RilesApp, index: usize, ui: &mut Ui, actions: &mut Vec<Action>
     }
 }
 
+/// Draws the selection rectangle and selects the items it touches.
+fn band(view: &View, ui: &Ui, area: Rect, actions: &mut Vec<Action>) {
+    let Some(band) = &view.app.band else {
+        return;
+    };
+    let (at, down) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+    let Some(at) = at.filter(|_| down) else {
+        actions.push(Action::BandEnd);
+        return;
+    };
+    let rect = Rect::from_two_pos(band.origin, at).intersect(area);
+    let colors = theme::colors(ui.visuals());
+    ui.painter()
+        .rect_filled(rect, 0.0, colors.accent.gamma_multiply(0.15));
+    ui.painter().rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0, colors.accent),
+        egui::StrokeKind::Inside,
+    );
+    let mut selected: Vec<PathBuf> = band.base.clone();
+    selected.extend(
+        view.rects
+            .borrow()
+            .iter()
+            .filter(|(_, item)| item.intersects(rect))
+            .map(|&(row, _)| view.pane.entry(row).path.clone()),
+    );
+    actions.push(Action::BandSelect(selected));
+}
+
 /// What a layout needs to draw one pane.
 pub struct View<'a> {
     pub app: &'a RilesApp,
@@ -128,6 +192,8 @@ pub struct View<'a> {
     /// A row to bring into view this frame.
     pub scroll_row: Option<usize>,
     pub scroll_top: bool,
+    /// Where the rows drawn this frame are, for the selection rectangle.
+    rects: RefCell<Vec<(usize, Rect)>>,
 }
 
 impl View<'_> {
@@ -149,7 +215,11 @@ impl View<'_> {
             .into_iter()
             .find(|&size| size as f32 >= wanted)
             .unwrap_or(256);
-        match self.app.icons.get(entry, pixels) {
+        // Windows has no picture for items on a server or in an archive.
+        let shell = (!location::is_remote(&entry.path))
+            .then(|| self.app.icons.get(entry, pixels))
+            .flatten();
+        match shell {
             Some(texture) => super::info_pane::picture(ui, &texture, rect),
             None => {
                 let icon = if entry.is_dir {
@@ -177,6 +247,17 @@ impl View<'_> {
     /// Clicks, double clicks and menus of the item in `row`.
     pub fn interact(&self, row: usize, response: &Response, actions: &mut Vec<Action>) {
         let entry = self.pane.entry(row);
+        let shown = response.interact_rect;
+        self.rects.borrow_mut().push((row, shown));
+        let folder =
+            entry.is_dir && (!pane::is_virtual(&entry.path) || location::is_ftp(&entry.path));
+        if folder {
+            self.app
+                .zone(shown, Target::Folder(entry.path.clone()), None);
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            actions.push(Action::StartDrag(row));
+        }
         if response.clicked() {
             let modifiers = response.ctx.input(|i| i.modifiers);
             actions.push(Action::Click {

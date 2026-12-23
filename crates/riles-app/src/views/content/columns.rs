@@ -139,7 +139,11 @@ fn current_column(view: &View, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     }
     rows(ui, pane.visible.len(), view.scroll_row, |ui, row, rect| {
         let entry = pane.entry(row);
-        let response = ui.interact(rect, ui.scope_id().with(&entry.path), Sense::click());
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(&entry.path),
+            Sense::click_and_drag(),
+        );
         let selected = pane.selection.contains(&entry.path);
         widgets::selection_frame(ui, rect.shrink(1.0), selected, &response);
         label(view, ui, entry, rect);

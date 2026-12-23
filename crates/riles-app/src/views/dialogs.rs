@@ -3,6 +3,7 @@
 use super::{feature_dialogs, info_pane};
 use crate::app::{Action, Dialog, RilesApp, SettingsPage};
 use crate::icon_data;
+use crate::location;
 use crate::settings::{Layout, ThemeChoice};
 use crate::tasks::Operation;
 use eframe::egui::text::{CCursor, CCursorRange};
@@ -72,6 +73,19 @@ fn name(app: &mut RilesApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
 
     if accepted {
         let parent = app.pane().current.clone();
+        if location::is_ftp(&parent) {
+            actions.extend(match app.dialog.take() {
+                Some(Dialog::NewFolder { name, .. }) => {
+                    Some(Action::RemoteNewFolder { parent, name })
+                }
+                Some(Dialog::Rename { path, name, .. }) => {
+                    let unchanged = location::name(&path) == name;
+                    (!unchanged).then_some(Action::RemoteRename { path, name })
+                }
+                _ => None,
+            });
+            return;
+        }
         let operation = match app.dialog.take() {
             Some(Dialog::NewFolder { name, .. }) => Some(Operation::NewFolder { parent, name }),
             Some(Dialog::NewFile { name, .. }) => Some(Operation::NewFile { parent, name }),
@@ -176,6 +190,7 @@ fn settings(
                         "Files & folders",
                         &icon_data::SETTINGS_FILESFOLDERS,
                     ),
+                    (SettingsPage::Tags, "Tags", &icon_data::SETTINGS_TAGS),
                     (SettingsPage::About, "About", &icon_data::SETTINGS_ABOUT),
                 ] {
                     ui.horizontal(|ui| {
@@ -238,6 +253,7 @@ fn settings_page(
             }
             ui.checkbox(&mut app.settings.show_extensions, "Show file extensions");
         }
+        SettingsPage::Tags => super::tags::show(app, ui, actions),
         SettingsPage::About => {
             ui.label(RichText::new("Riles").heading());
             ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));

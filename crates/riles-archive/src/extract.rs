@@ -42,16 +42,27 @@ pub struct ExtractReport {
     pub skipped: Vec<String>,
 }
 
+/// Maps an entry name to the path to write below the destination; `None` leaves it out.
+pub(crate) type Select<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 struct Sink<'a, 'b> {
+    select: Select<'a>,
     conflict: Conflict,
     report: ExtractReport,
     tracker: &'a mut Tracker<'b>,
 }
 
 impl Sink<'_, '_> {
+    fn wants(&self, name: &str) -> bool {
+        (self.select)(name).is_some()
+    }
+
     /// Safe on-disk location of an entry, or `None` for the destination itself.
     fn locate(&self, name: &str) -> Result<Option<PathBuf>> {
-        let relative = safety::relative_path(name)?;
+        let Some(target) = (self.select)(name) else {
+            return Ok(None);
+        };
+        let relative = safety::relative_path(&target)?;
         if relative.as_os_str().is_empty() {
             return Ok(None);
         }
@@ -177,21 +188,34 @@ pub fn extract(
     cancel: &CancelToken,
     progress: &mut dyn FnMut(&Progress),
 ) -> Result<ExtractReport> {
+    let all = |name: &str| Some(name.to_owned());
+    extract_selected(archive, destination, options, cancel, progress, &all)
+}
+
+pub(crate) fn extract_selected(
+    archive: &Path,
+    destination: &Path,
+    options: &ExtractOptions,
+    cancel: &CancelToken,
+    progress: &mut dyn FnMut(&Progress),
+    select: Select,
+) -> Result<ExtractReport> {
     cancel.check()?;
     let format = read::format_of(archive)?;
     let encoding = read::encoding_of(options.encoding.as_deref())?;
     let password = options.password.as_deref();
     let scanned = read::scan(archive, password, encoding)?;
-    validate(&scanned, destination)?;
+    validate(&scanned, destination, select)?;
 
-    let encrypted = scanned.iter().any(|s| s.entry.encrypted);
+    let chosen = || scanned.iter().filter(|s| select(&s.entry.name).is_some());
+    let encrypted = chosen().any(|s| s.entry.encrypted);
     if encrypted && password.is_none() {
         return Err(Error::PasswordRequired);
     }
 
     fs::create_dir_all(destination)?;
     let mut tracker = Tracker::new(cancel, progress);
-    for s in &scanned {
+    for s in chosen() {
         if !s.entry.is_dir && !s.entry.is_link {
             tracker.state.total_items += 1;
             tracker.state.total_bytes += s.entry.size;
@@ -199,6 +223,7 @@ pub fn extract(
     }
     tracker.report();
     let mut sink = Sink {
+        select,
         conflict: options.conflict,
         report: ExtractReport {
             destination: destination.to_path_buf(),
@@ -221,9 +246,14 @@ pub fn extract(
     Ok(sink.report)
 }
 
-fn validate(scanned: &[Scanned], destination: &Path) -> Result<()> {
+fn validate(scanned: &[Scanned], destination: &Path, select: Select) -> Result<()> {
     for s in scanned {
-        let relative = safety::relative_path(&s.entry.name)?;
+        let Some(target) = select(&s.entry.name) else {
+            continue;
+        };
+        // The name as stored must be safe, and so must the path it is written to.
+        safety::relative_path(&s.entry.name)?;
+        let relative = safety::relative_path(&target)?;
         safety::check_no_links(destination, &relative, &s.entry.name)?;
         if let Some((target, from_root)) = &s.link {
             safety::check_link_target(&s.entry.name, target, *from_root)?;
@@ -240,6 +270,9 @@ fn extract_zip(
 ) -> Result<()> {
     let mut zip = zip::ZipArchive::new(BufReader::new(File::open(archive)?))?;
     for (index, Scanned { entry, .. }) in scanned.iter().enumerate() {
+        if !sink.wants(&entry.name) {
+            continue;
+        }
         if entry.is_link {
             sink.skip(&entry.name);
         } else if entry.is_dir {
@@ -259,8 +292,9 @@ fn extract_seven(archive: &Path, password: Option<&str>, sink: &mut Sink) -> Res
     let mut reader = ArchiveReader::open(archive, read::password_of(password))?;
     let mut failure = None;
     let result = reader.for_each_entries(|entry, data| {
-        let done = if entry.is_anti_item {
-            Ok(())
+        // Data left unread is drained by the reader, which keeps solid blocks in step.
+        let done = if entry.is_anti_item || !sink.wants(&entry.name) {
+            sink.tracker.cancel.check()
         } else if read::seven_is_link(entry) {
             sink.skip(&entry.name);
             Ok(())
@@ -293,7 +327,9 @@ fn extract_tar(archive: &Path, format: Format, sink: &mut Sink) -> Result<()> {
         let mut item = item?;
         let kind = item.header().entry_type();
         let name = String::from_utf8_lossy(&item.path_bytes()).into_owned();
-        if kind.is_symlink() || kind.is_hard_link() {
+        if !sink.wants(&name) {
+            sink.tracker.cancel.check()?;
+        } else if kind.is_symlink() || kind.is_hard_link() {
             sink.skip(&name);
         } else if kind.is_dir() {
             sink.directory(&name)?;

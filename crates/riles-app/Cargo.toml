@@ -10,10 +10,13 @@ eframe = "0.38.1"
 egui_extras = "0.38.1"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 open = "5.4.5"
+raw-window-handle = "0.6.2"
 riles-archive = { version = "0.1.0", path = "../riles-archive" }
 riles-core = { version = "0.1.0", path = "../riles-core" }
 riles-data = { version = "0.1.0", path = "../riles-data" }
+riles-ftp = { version = "0.1.0", path = "../riles-ftp" }
 riles-git = { version = "0.1.0", path = "../riles-git" }
+riles-shell = { version = "0.1.0", path = "../riles-shell" }
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -26,6 +29,7 @@ windows = { version = "0.62.2", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target."cfg(windows)".build-dependencies]

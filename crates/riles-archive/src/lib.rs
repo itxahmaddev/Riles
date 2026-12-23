@@ -1,5 +1,6 @@
 //! Archive features of Riles: list, compress (zip, 7z), extract (zip, 7z, tar, tar.gz, gz),
-//! passwords, progress, cancellation and "extract here".
+//! passwords, progress, cancellation, "extract here", browsing folders inside an archive and
+//! extracting selected entries.
 //!
 //! Guarantees for every operation:
 //! - an existing file is never overwritten or deleted;
@@ -7,6 +8,7 @@
 //!   existing links inside the destination) are rejected before anything is written;
 //! - links stored in an archive are never created; one that escapes the destination is an error.
 
+mod browse;
 mod compress;
 mod extract;
 mod names;
@@ -17,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use browse::{Child, extract_entries, list_folder};
 pub use compress::{
     CompressOptions, CompressReport, Level, Unreadable, WriteFormat, compress, find_unreadable,
     is_compression_in_progress,

@@ -2,7 +2,7 @@
 
 Every user-facing feature of the Files app, to be ported to Rust.
 
-**Status as of 2026-12-22.** Sections 10, 12, 15 and 17 and the Git controls row of section 19
+**Status as of 2026-12-23.** Clipboard, drag and drop, context menu, cloud, FTP, archive browsing and tag rows were updated in the latest round. Earlier, sections 10, 12, 15 and 17 and the Git controls row of section 19
 were updated when the archive, data and Git crates were connected to the app. Other rows were
 written before that and may understate what works.
 
@@ -102,7 +102,7 @@ Reference paths are relative to `Files/src/Files.App/` unless they start with an
 | Reorder pins (drag, reorder dialog) | ViewModels/UserControls/SidebarViewModel.cs | Missing | |
 | Drives section | ViewModels/UserControls/SidebarViewModel.cs | Partial | Drive letters only: no labels, icons, free space, hot-plug (rescans on refresh) |
 | Libraries section | Utils/Library/LibraryManager.cs | Missing | |
-| Cloud drives section | Utils/Cloud/ | Missing | |
+| Cloud drives section | Utils/Cloud/ | Partial | Detected folders are listed; not tried against real installs |
 | Network section | Services/Storage/StorageNetworkService.cs | Missing | |
 | WSL section | Utils/Global/WSLDistroManager.cs | Missing | |
 | File tags section | ViewModels/UserControls/SidebarViewModel.cs | Missing | |
@@ -162,7 +162,7 @@ Reference paths are relative to `Files/src/Files.App/` unless they start with an
 | Toggle selection of focused item (Ctrl+Space) | Actions/Content/Selection/ToggleSelectAction.cs | Missing | |
 | Clear selection (Esc, click blank) | Actions/Content/Selection/ClearSelectionAction.cs | Done | |
 | Invert selection | Actions/Content/Selection/InvertSelectionAction.cs | Missing | |
-| Rectangle (drag) selection | UserControls/Selection/ | Missing | |
+| Rectangle (drag) selection | UserControls/Selection/ | Partial | Not tried by hand |
 | Selection checkboxes; select on hover | Views/Settings/FoldersPage.xaml | Missing | |
 | Type to jump to name | Views/Layouts/BaseLayoutPage.cs (JumpString) | Missing | |
 
@@ -220,16 +220,16 @@ Reference paths are relative to `Files/src/Files.App/` unless they start with an
 
 | Feature (hotkey) | Reference | Status | Notes |
 | --- | --- | --- | --- |
-| Copy (Ctrl+C) / cut (Ctrl+X) | Actions/FileSystem/Transfer/ | Partial | In-app list plus path text; not the Windows file clipboard, so no exchange with Explorer. Cut items not dimmed |
-| Paste (Ctrl+V) | Actions/FileSystem/PasteItemAction.cs | Partial | Only items copied inside this window; no images or text paste as file |
+| Copy (Ctrl+C) / cut (Ctrl+X) | Actions/FileSystem/Transfer/ | Partial | Windows file clipboard; exchange with Explorer not tried by hand |
+| Paste (Ctrl+V) | Actions/FileSystem/PasteItemAction.cs | Partial | Pastes files; no images or text pasted as a new file |
 | Paste into selected folder (Ctrl+Shift+V) | Actions/FileSystem/PasteItemToSelectionAction.cs | Missing | |
 | Paste as shortcut | Actions/FileSystem/PasteItemAsShortcutAction.cs | Missing | |
 | Name conflict dialog (replace, skip, new name, apply to all) | Dialogs/FilesystemOperationDialog.xaml | Partial | Always keeps both as `name (2)`; no dialog or choice |
 | Cross-drive move | Utils/Storage/Operations/ | Done | |
 | Copy symbolic links / junctions | Utils/Storage/Operations/ | Missing | Fails with an error |
 | Destination cannot take large file warning | Dialogs/FileTooLargeDialog.xaml | Missing | |
-| Drag and drop within the app (copy/move/link with modifiers, hover to open) | Views/Layouts/BaseLayoutPage.cs | Missing | |
-| Drag and drop to and from other apps | Utils/Shell/ShellDataObject.cs | Missing | |
+| Drag and drop within the app (copy/move/link with modifiers, hover to open) | Views/Layouts/BaseLayoutPage.cs | Partial | Not tried with a real mouse |
+| Drag and drop to and from other apps | Utils/Shell/ShellDataObject.cs | Partial | Files only; not tried with a real mouse |
 | Shelf pane: collect items, batch copy/cut/delete, clear | UserControls/Pane/ShelfPane.xaml, ViewModels/UserControls/ShelfViewModel.cs | Missing | |
 | Toggle shelf pane | Actions/Show/ToggleShelfPaneAction.cs | Missing | |
 | Shelf item copy / cut / delete | Actions/Shelf/ | Missing | |
@@ -262,7 +262,7 @@ Reference paths are relative to `Files/src/Files.App/` unless they start with an
 
 | Feature (hotkey) | Reference | Status | Notes |
 | --- | --- | --- | --- |
-| Browse inside archives as folders | Utils/Storage/StorageItems/ZipStorageFolder.cs | Missing | **Engine:** `riles-archive` (listing only) |
+| Browse inside archives as folders | Utils/Storage/StorageItems/ZipStorageFolder.cs | Partial | ZIP and 7z, browse and copy out; no changes inside |
 | Password prompt for archives | Dialogs/CredentialDialog.xaml | Done |  |
 | Archive filename encoding selector | UserControls/StatusBar.xaml | Partial | In the extract dialog; not in the status bar |
 | Compress to ZIP / 7z | Actions/Content/Archives/Compress/ | Done |  |
@@ -305,7 +305,7 @@ Reference paths are relative to `Files/src/Files.App/` unless they start with an
 | Feature | Reference | Status | Notes |
 | --- | --- | --- | --- |
 | Tag database stored with files (NTFS stream) | Utils/FileTags/ | Done | NTFS stream `:files` plus an index |
-| Create / edit / delete tags with colors | Views/Settings/TagsPage.xaml | Missing | The four default tags only |
+| Create / edit / delete tags with colors | Views/Settings/TagsPage.xaml | Done | Settings, Tags page |
 | Assign tags from context menu and info pane | UserControls/Menus/FileTagsContextMenu.cs | Done |  |
 | Remove all tags | Actions/Content/Tags/RemoveTagsAction.cs | Done |  |
 | Open all tagged items | Actions/Content/Tags/OpenAllTaggedActions.cs | Missing | **Engine:** `riles-data` tag index |
@@ -347,7 +347,7 @@ Open properties is Alt+Enter; classic Windows properties is Alt+Shift+Enter. All
 
 | Feature | Reference | Status | Notes |
 | --- | --- | --- | --- |
-| Item context menu | Data/Factories/ContentPageContextFlyoutFactory.cs | Partial | Open, Open file location, Cut, Copy, Rename, Delete only |
+| Item context menu | Data/Factories/ContentPageContextFlyoutFactory.cs | Partial | Riles commands plus classic Explorer entries |
 | Folder background context menu | Data/Factories/ContentPageContextFlyoutFactory.cs | Partial | New folder, Paste, Select all, Refresh; no Layout, Sort, Group, New, Terminal, Properties |
 | Quick-action icon row at top of menu | Data/Factories/ContentPageContextFlyoutFactory.cs | Missing | |
 | Third-party shell extension items, "Show more options" | Files.App.Server/Shell/ | Missing | |
@@ -372,9 +372,9 @@ Open properties is Alt+Enter; classic Windows properties is Alt+Shift+Enter. All
 | --- | --- | --- | --- |
 | Removable device detection, eject | Services/Storage/StorageDevicesService.cs, ServerDriveWatcher.cs | Missing | |
 | Portable (MTP) devices and other shell namespaces | Utils/Storage/StorageItems/ShellStorageFolder.cs | Missing | |
-| Cloud providers (OneDrive, Google Drive, Dropbox, Box, Synology, OXDrive, generic) | Files.App.Server/Cloud/ | Missing | |
+| Cloud providers (OneDrive, Google Drive, Dropbox, Box, Synology, OXDrive, generic) | Files.App.Server/Cloud/ | Partial | Detection only; not tried against real installs |
 | Network shortcuts, UNC credentials, map drive | Services/Storage/StorageNetworkService.cs, Helpers/CredentialsHelpers.cs | Missing | A reachable UNC path can be typed |
-| FTP / FTPS browsing and transfer | Utils/Storage/StorageItems/FtpStorageFolder.cs, Utils/Storage/Helpers/FtpManager.cs | Missing | |
+| FTP / FTPS browsing and transfer | Utils/Storage/StorageItems/FtpStorageFolder.cs, Utils/Storage/Helpers/FtpManager.cs | Partial | Not tried against a real server; no app-level tests |
 | Windows libraries | Utils/Library/LibraryManager.cs | Missing | |
 | WSL distributions | Utils/Global/WSLDistroManager.cs | Missing | |
 | Storage Sense (cleanup) | Actions/Open/OpenStorageSense*.cs | Missing | |
@@ -464,7 +464,7 @@ Files splits shell work into `Files.App.Server`, an out-of-process host. A Rust 
 
 | Feature | Reference | Status | Notes |
 | --- | --- | --- | --- |
-| Shell context menu host (classic and Windows 11 commands, packaged apps, cloud commands, timeouts) | Files.App.Server/Shell/ | Missing | |
+| Shell context menu host (classic and Windows 11 commands, packaged apps, cloud commands, timeouts) | Files.App.Server/Shell/ | Partial | Classic menu only, in-process |
 | ShellNew entries with registry monitoring | Files.App.Server/Services/ShellService.cs, Caching/ShellNewRegistryMonitor.cs | Missing | |
 | Drive catalog, properties, device removal | Files.App.Server/Services/DriveService.cs, Caching/DeviceRemovalMonitor.cs | Partial | One-off letter probe |
 | Icon service and cache | Files.App.Server/Services/IconService.cs | Missing | |

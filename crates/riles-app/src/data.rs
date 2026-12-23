@@ -33,6 +33,17 @@ pub enum Request {
         on: bool,
     },
     ClearTags(Vec<PathBuf>),
+    CreateTag {
+        name: String,
+        color: String,
+    },
+    EditTag {
+        id: String,
+        name: String,
+        color: String,
+    },
+    /// Removes the tag and takes it off every file known to have it.
+    DeleteTag(String),
     /// The tags found on listed items.
     TagsRead(Vec<(PathBuf, Vec<String>)>),
     /// Lists the files that have the tag called `name`.
@@ -180,6 +191,18 @@ impl Data {
         errors
     }
 
+    /// Removes the definition, then the tag on the files; returns what went wrong.
+    fn delete_tag(&mut self, id: &str) -> io::Result<Vec<String>> {
+        if !self.tags.delete(id)? {
+            return Ok(Vec::new());
+        }
+        let failed = self.index.untag_all(id)?;
+        Ok(failed
+            .iter()
+            .map(|(path, error)| tag_error(path, error))
+            .collect())
+    }
+
     /// Returns whether the index changed.
     fn tags_read(&mut self, found: &[(PathBuf, Vec<String>)]) -> bool {
         let known: HashMap<PathBuf, Vec<String>> = self
@@ -283,6 +306,20 @@ pub fn serve(requests: Receiver<Request>, reply: Reply) {
                 for path in &paths {
                     if let Err(error) = data.index.set_tags(path, &[]) {
                         reply.send(Message::Error(tag_error(path, &error)));
+                    }
+                }
+                true
+            }
+            Request::CreateTag { name, color } => report(&reply, data.tags.create(&name, &color)),
+            Request::EditTag { id, name, color } => {
+                report(&reply, data.tags.edit(&id, &name, &color))
+            }
+            Request::DeleteTag(id) => {
+                match data.delete_tag(&id) {
+                    Ok(errors) if errors.is_empty() => {}
+                    Ok(errors) => reply.send(Message::Error(errors.join("; "))),
+                    Err(error) => {
+                        reply.send(Message::Error(format!("Could not delete the tag: {error}")));
                     }
                 }
                 true

@@ -1,0 +1,13 @@
+[package]
+name = "riles-ftp"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+rcgen = "0.14.12"
+tempfile = "3.27.0"

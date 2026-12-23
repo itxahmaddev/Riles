@@ -18,6 +18,7 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 pub enum Cancel {
     Archive(CancelToken),
     Git(Arc<AtomicBool>),
+    Ftp(riles_ftp::CancelToken),
     /// Short local Git commands run to the end.
     No,
 }
@@ -27,6 +28,7 @@ impl Cancel {
         match self {
             Self::Archive(token) => token.cancel(),
             Self::Git(flag) => flag.store(true, Ordering::Relaxed),
+            Self::Ftp(token) => token.cancel(),
             Self::No => {}
         }
     }
@@ -54,10 +56,12 @@ pub struct Outcome {
     pub ask: Option<Ask>,
     /// A folder to show.
     pub open: Option<PathBuf>,
+    /// A file to open with its app.
+    pub launch: Option<PathBuf>,
 }
 
 impl Outcome {
-    fn error(text: impl Into<String>) -> Self {
+    pub fn error(text: impl Into<String>) -> Self {
         Self {
             error: Some(text.into()),
             ..Default::default()
@@ -73,6 +77,13 @@ pub enum Ask {
     Unreadable {
         request: CompressRequest,
         skipped: Vec<PathBuf>,
+    },
+    /// The password of an archive that items are being copied out of.
+    EntryPassword {
+        items: Vec<PathBuf>,
+        folder: PathBuf,
+        launch: bool,
+        wrong: bool,
     },
 }
 
@@ -148,7 +159,7 @@ impl GitTask {
 }
 
 /// Sends progress at most a few times a second.
-struct Meter<'a> {
+pub struct Meter<'a> {
     reply: &'a Reply,
     id: u64,
     last: Mutex<Instant>,
@@ -163,7 +174,7 @@ impl<'a> Meter<'a> {
         }
     }
 
-    fn report(&self, detail: impl FnOnce() -> String, fraction: Option<f32>) {
+    pub fn report(&self, detail: impl FnOnce() -> String, fraction: Option<f32>) {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         if last.elapsed() >= PROGRESS_EVERY {
             *last = Instant::now();
@@ -175,7 +186,7 @@ impl<'a> Meter<'a> {
         }
     }
 
-    fn archive(&self, progress: &Progress) {
+    pub fn archive(&self, progress: &Progress) {
         let fraction = (progress.total_bytes > 0)
             .then(|| progress.processed_bytes as f32 / progress.total_bytes as f32);
         self.report(|| progress.current.clone(), fraction);
@@ -403,7 +414,7 @@ fn git(task: GitTask, folder: &Path, cancel: &AtomicBool, meter: &Meter) -> Outc
 }
 
 impl Tasks {
-    fn job(
+    pub fn job(
         &self,
         title: String,
         cancel: Cancel,

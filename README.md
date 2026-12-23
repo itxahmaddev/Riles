@@ -17,6 +17,11 @@ Riles is a file manager for Windows, written in Rust with [egui](https://github.
 - Compress to ZIP or 7z (with a password if wanted) and extract ZIP, 7z, TAR and GZ archives, with progress and cancel
 - Git: branch and changes in the status bar, status and last commit columns, fetch, pull, push, sync, init, clone, and creating, switching and deleting branches. Uses your installed `git`; opening a folder never fetches
 - Tags on files and folders, with a sidebar section, tag views and a Home widget
+- Explorer file clipboard, drag and drop, and Explorer's entries in the right-click menu
+- Open ZIP and 7z files like folders and copy files out
+- FTP and FTPS: browse, download, upload, new folder, rename and delete
+- Cloud drive folders in the sidebar
+- Create, edit and delete your own tags; drag to select
 - Pinned folders, recent files and a layout and sort order remembered for each folder
 - Undo and redo of rename, copy, move, create and delete to the Recycle Bin
 - Light and dark themes, saved settings
@@ -68,21 +73,24 @@ The result is `target\release\riles.exe`.
 | `crates/riles-app` | The egui desktop app; builds the `riles` binary |
 | `crates/riles-archive` | ZIP, 7z, TAR and GZ engine |
 | `crates/riles-git` | Git engine, driving the installed `git` |
+| `crates/riles-shell` | Windows clipboard, drag and drop, context menu and cloud drives |
+| `crates/riles-ftp` | FTP and FTPS client |
 | `crates/riles-data` | Tags, pins, recents, folder layouts and undo history |
 | `assets` | Logo, icon and the script that generates them |
 
 ## Roadmap
 
-Riles does not yet have everything Files has. [docs/PARITY.md](docs/PARITY.md) lists features one by one (sections outside archives, undo, tags and Git predate the latest changes). Still missing from the app:
+Riles does not yet have everything Files has. [docs/PARITY.md](docs/PARITY.md) lists features one by one. Still missing from the app:
 
-- [ ] Browsing inside archives; choosing split size for new archives
-- [ ] Creating, editing and deleting tags; tag search and grouping
-- [ ] Progress and cancel for copy, move and delete
+- [ ] Choosing split size for new archives; changing files inside an archive
+- [ ] Tag grouping
+- [ ] Progress and cancel for local copy, move and delete
 - [ ] Permanent delete and browsing the Recycle Bin
 - [ ] GitHub sign-in (Git uses your own credential helper or SSH key)
-- [ ] Drag and drop, and file copy/paste with Explorer
-- [ ] Explorer context menus and Open/Save dialogs
-- [ ] FTP and cloud features
+- [ ] Windows 11 style context menu commands
+- [ ] Replacing the Open/Save dialogs and File Explorer
+
+Not yet tried by hand: dragging with a real mouse, exchanging files with Explorer, third-party context menu entries, cloud drive detection and real FTP servers.
 
 ## Contributing
 

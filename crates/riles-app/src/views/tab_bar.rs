@@ -2,6 +2,7 @@
 
 use super::widgets::{self, highlight, icon_at, menu_item};
 use crate::app::{Action, RilesApp, pane};
+use crate::dnd::Target;
 use crate::icons::{self, Icon, own};
 use crate::theme;
 use eframe::egui::{
@@ -55,6 +56,8 @@ pub fn show(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             );
         }
         let folder = &tab.panes[tab.focused].current;
+        // Virtual folders refuse the drop, but the tab is still switched to.
+        app.zone(rect, Target::Folder(folder.clone()), Some(index));
         let icon: &Icon = if pane::is_home(folder) {
             &own::HOME
         } else {

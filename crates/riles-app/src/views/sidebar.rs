@@ -3,6 +3,7 @@
 use super::features;
 use super::widgets::{self, highlight, icon_at, menu_item};
 use crate::app::{Action, RilesApp, pane};
+use crate::dnd::Target;
 use crate::icons::{Icon, own};
 use crate::{icon_data, theme};
 use eframe::egui::{
@@ -64,6 +65,7 @@ fn sections(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             });
         }
         let response = item(ui, &own::RECYCLE, "Recycle Bin", false);
+        app.drop_zone(ui, response.rect, Target::RecycleBin);
         if response.clicked() {
             actions.push(Action::OpenRecycleBin);
         }
@@ -74,6 +76,7 @@ fn sections(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             let folder = pane::tag_folder(&tag.name);
             // No picture; the tag's color is drawn in its place.
             let response = item(ui, &BLANK, &tag.name, *current == folder);
+            app.drop_zone(ui, response.rect, Target::Tag(tag.id.clone()));
             ui.painter().circle_filled(
                 pos2(response.rect.left() + 26.0, response.rect.center().y),
                 6.0,
@@ -97,8 +100,24 @@ fn sections(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
     }
 
     if !app.cloud.is_empty() && section(app, ui, actions, "Cloud Storage") {
-        for (name, path) in &app.cloud {
-            place(app, ui, actions, &own::CLOUD, name, path);
+        for drive in &app.cloud {
+            // The provider's own picture, once Windows has delivered it.
+            let picture = drive
+                .icon
+                .as_ref()
+                .and_then(|icon| app.icons.for_path(icon, 32));
+            let icon = if picture.is_some() {
+                &BLANK
+            } else {
+                &own::CLOUD
+            };
+            let response = place(app, ui, actions, icon, &drive.name, &drive.path);
+            if let Some(texture) = picture {
+                let center = pos2(response.rect.left() + 26.0, response.rect.center().y);
+                let rect = Rect::from_center_size(center, vec2(16.0, 16.0));
+                super::info_pane::picture(ui, &texture, rect);
+            }
+            response.context_menu(|ui| folder_entries(ui, actions, &drive.path));
         }
     }
 
@@ -113,6 +132,7 @@ fn sections(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         for name in &app.wsl {
             let path = PathBuf::from(format!(r"\\wsl.localhost\{name}\"));
             let response = item(ui, &own::TERMINAL, name, current == &path);
+            app.drop_zone(ui, response.rect, Target::Folder(path.clone()));
             if response.clicked() {
                 actions.push(Action::Navigate(path));
             }
@@ -159,6 +179,9 @@ fn place(
     path: &Path,
 ) -> Response {
     let response = item(ui, icon, name, app.pane().current == path);
+    if !pane::is_virtual(path) {
+        app.drop_zone(ui, response.rect, Target::Folder(path.to_path_buf()));
+    }
     if response.clicked() {
         actions.push(Action::Navigate(path.to_path_buf()));
     }

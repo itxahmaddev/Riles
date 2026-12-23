@@ -3,7 +3,9 @@
 use super::widgets::{self, highlight, icon_at, icon_button};
 use crate::app::{Action, Omnibar, RilesApp, pane};
 use crate::commands;
+use crate::dnd::Target;
 use crate::icons::own;
+use crate::location;
 use crate::{icon_data, theme};
 use eframe::egui::{
     self, Align2, CornerRadius, Key, Rect, Sense, Stroke, StrokeKind, TextEdit, pos2, vec2,
@@ -138,7 +140,7 @@ fn breadcrumbs(app: &RilesApp, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<
     if response.on_hover_text("Home").clicked() {
         actions.push(Action::Navigate(pane::home()));
     }
-    if pane::is_virtual(&current) {
+    if pane::is_virtual(&current) && !location::is_remote(&current) {
         widgets::text_at(
             ui,
             pos2(home.right() + 8.0, y),
@@ -151,12 +153,7 @@ fn breadcrumbs(app: &RilesApp, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<
         return;
     }
 
-    let mut folders: Vec<PathBuf> = current
-        .ancestors()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(PathBuf::from)
-        .collect();
-    folders.reverse();
+    let folders: Vec<PathBuf> = location::ancestors(&current);
     let font = widgets::body(ui);
     let labels: Vec<String> = folders.iter().map(|f| pane::title(f)).collect();
     let widths: Vec<f32> = labels
@@ -194,6 +191,9 @@ fn breadcrumbs(app: &RilesApp, ui: &mut egui::Ui, rect: Rect, actions: &mut Vec<
             colors.text,
             width - 12.0,
         );
+        if !pane::is_virtual(&folders[index]) || location::is_ftp(&folders[index]) {
+            app.drop_zone(ui, crumb, Target::Folder(folders[index].clone()));
+        }
         if response.clicked() {
             actions.push(Action::Navigate(folders[index].clone()));
         }

@@ -46,6 +46,7 @@ impl Harness {
             self.frame(Vec::new());
             let busy = self.app.pane().loading
                 || self.app.pending_operations > 0
+                || self.app.awaiting > 0
                 || !self.app.jobs.is_empty()
                 || self.app.pane().search_due.is_some()
                 || self.app.pane().search.as_ref().is_some_and(|s| s.running);
@@ -116,8 +117,16 @@ fn copy_paste_and_cut_paste() {
     ui.select("a.txt");
     ui.frame(vec![egui::Event::Copy]);
     let text = ui.root.join("a.txt").to_string_lossy().into_owned();
+    ui.settle();
+    // Something else is copied: there are no files left to paste.
+    let clipboard = ui.app.clipboard.clone();
+    clipboard.replaced_by_text();
     ui.frame(vec![egui::Event::Paste("unrelated text".to_owned())]);
-    assert_eq!(ui.app.pending_operations, 0);
+    ui.settle();
+    assert_eq!(ui.names(), ["sub", "a.txt"]);
+    ui.select("a.txt");
+    ui.frame(vec![egui::Event::Copy]);
+    ui.settle();
     ui.frame(vec![egui::Event::Paste(text)]);
     ui.settle();
     assert_eq!(ui.names(), ["sub", "a (2).txt", "a.txt"]);

@@ -1,16 +1,20 @@
 //! Background threads. The UI sends requests here and reads `Message`s back, so it never waits
 //! on the disk.
 
+use crate::clipboard::{self, Clipboard};
 use crate::data::{self, FolderView, Snapshot};
 use crate::git::RepoInfo;
 use crate::jobs::Outcome;
+use crate::location;
 use crate::recycle::RecycleBin;
+use crate::remote::{self, Locked};
 use crate::shell::{self, Drive};
 use eframe::egui;
 use riles_core::{Entry, SortKey};
 use riles_data::Store;
 use riles_data::history::{self, History, Shell};
 use riles_git::{Branch, Commit};
+use riles_shell::cloud::{self, CloudDrive};
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -21,6 +25,8 @@ use std::thread;
 
 const PREVIEW_BYTES: u64 = 16 * 1024;
 const MAX_RECENT: usize = 20;
+
+type ClipboardJob = Box<dyn FnOnce(&Reply) + Send>;
 
 pub enum Message {
     Listed {
@@ -46,6 +52,8 @@ pub enum Message {
         /// Items that now exist because of the operation.
         created: Vec<PathBuf>,
         errors: Vec<String>,
+        /// The clipboard to clear, after moving what had been cut.
+        cut: Option<u32>,
         /// Items renamed or moved (`Some`) or sent away (`None`).
         changes: Vec<(PathBuf, Option<PathBuf>)>,
     },
@@ -94,6 +102,24 @@ pub enum Message {
         path: PathBuf,
         text: Option<String>,
     },
+    /// The clipboard now holds what was copied or cut.
+    ClipboardWritten(Result<u32, String>),
+    /// What there is to paste into `folder`.
+    ClipboardFiles {
+        folder: PathBuf,
+        result: Result<Option<clipboard::Files>, String>,
+    },
+    ClipboardCleared(Result<(), String>),
+    Cloud(Vec<CloudDrive>),
+    /// A folder that needs a login or a password to be listed.
+    Locked {
+        id: u64,
+        locked: Locked,
+    },
+    /// A typed path turned out to be a file.
+    OpenFile(PathBuf),
+    /// A typed path turned out to be this folder.
+    Typed(PathBuf),
     Error(String),
 }
 
@@ -121,6 +147,8 @@ pub enum Operation {
     Move {
         sources: Vec<PathBuf>,
         folder: PathBuf,
+        /// The sequence number of the clipboard the cut items came from.
+        cut: Option<u32>,
     },
 }
 
@@ -144,6 +172,9 @@ pub struct Tasks {
     messages: Receiver<Message>,
     operations: Sender<Work>,
     data: Sender<data::Request>,
+    /// One thread, so that copying and then pasting happen in that order.
+    clipboard: Sender<ClipboardJob>,
+    pub remote: remote::Shared,
     last_id: AtomicU64,
 }
 
@@ -172,11 +203,20 @@ impl Tasks {
         let (data, requests) = mpsc::channel();
         let replies = reply.clone();
         thread::spawn(move || data::serve(requests, replies));
+        let (clipboard, work) = mpsc::channel::<ClipboardJob>();
+        let replies = reply.clone();
+        thread::spawn(move || {
+            for job in work {
+                job(&replies);
+            }
+        });
         Self {
             reply,
             messages,
             operations,
             data,
+            clipboard,
+            remote: remote::Shared::default(),
             last_id: AtomicU64::new(0),
         }
     }
@@ -196,6 +236,41 @@ impl Tasks {
 
     pub fn data(&self, request: data::Request) {
         let _ = self.data.send(request);
+    }
+
+    pub fn copy_files(&self, clipboard: Clipboard, paths: Vec<PathBuf>, cut: bool) {
+        let _ = self.clipboard.send(Box::new(move |reply| {
+            reply.send(Message::ClipboardWritten(clipboard.write(&paths, cut)));
+        }));
+    }
+
+    pub fn read_clipboard(&self, clipboard: Clipboard, folder: PathBuf) {
+        let _ = self.clipboard.send(Box::new(move |reply| {
+            let result = clipboard.read();
+            reply.send(Message::ClipboardFiles { folder, result });
+        }));
+    }
+
+    pub fn clear_clipboard(&self, clipboard: Clipboard, sequence: u32) {
+        let _ = self.clipboard.send(Box::new(move |reply| {
+            let result = clipboard.clear_if_unchanged(sequence);
+            reply.send(Message::ClipboardCleared(result));
+        }));
+    }
+
+    /// Reads the registry and files of sync programs, which takes a moment.
+    pub fn find_cloud(&self) {
+        self.spawn(|reply| reply.send(Message::Cloud(cloud::detect())));
+    }
+
+    /// Finds out what a typed path leads to.
+    pub fn resolve(&self, path: PathBuf) {
+        self.spawn(move |reply| {
+            reply.send(match location::resolve(path) {
+                Ok(folder) => Message::Typed(folder),
+                Err(file) => Message::OpenFile(file),
+            });
+        });
     }
 
     /// Opens the stores in `store`: tags, pins, recents, layouts and the undo history.
@@ -254,6 +329,8 @@ impl Tasks {
         self.spawn(move |reply| {
             if path.is_dir() {
                 reply.send(Message::GoTo(path));
+            } else if location::is_browsable(&path) && path.is_file() {
+                reply.send(Message::GoTo(location::archive_folder(&path, "")));
             } else if let Err(error) = open::that_detached(&path) {
                 reply.send(Message::Error(describe(&path, &error)));
             } else {
@@ -448,6 +525,7 @@ struct Done {
     created: Vec<PathBuf>,
     errors: Vec<String>,
     changes: Vec<(PathBuf, Option<PathBuf>)>,
+    cut: Option<u32>,
 }
 
 impl Done {
@@ -457,6 +535,7 @@ impl Done {
             created: self.created,
             errors: self.errors,
             changes: self.changes,
+            cut: self.cut,
         }
     }
 
@@ -545,7 +624,12 @@ fn run_with(operation: Operation, history: Option<&mut History>, shell: &dyn She
             done.folder = Some(folder);
             Entry::copy(pairs)
         }
-        Operation::Move { sources, folder } => {
+        Operation::Move {
+            sources,
+            folder,
+            cut,
+        } => {
+            done.cut = cut;
             for source in sources {
                 if let Some(new) = done.record(&source, riles_core::move_into(&source, &folder))
                     && new != source

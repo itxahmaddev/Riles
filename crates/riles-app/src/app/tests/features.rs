@@ -160,6 +160,7 @@ fn undo_and_redo_file_operations() {
     ui.act(Action::Run(Operation::Move {
         sources: vec![b.clone()],
         folder: ui.root.join("sub"),
+        cut: None,
     }));
     // Something new takes the old name: undo must keep both.
     fs::write(&b, "newer").unwrap();
@@ -385,4 +386,62 @@ fn git_status_and_actions() {
         "{:?}",
         ui.app.error
     );
+}
+
+#[test]
+fn an_archive_opens_as_a_folder_and_files_copy_out() {
+    let mut ui = Harness::new("browse", &["a.txt"]);
+    ui.select("a.txt");
+    ui.act(Action::Archive(ArchiveAction::Compress(WriteFormat::Zip)));
+    let archive = ["a.zip", "a.txt.zip"]
+        .iter()
+        .map(|name| ui.root.join(name))
+        .find(|path| path.exists())
+        .expect("no archive was made");
+
+    ui.go(&crate::location::archive_folder(&archive, ""));
+    assert_eq!(ui.names(), ["a.txt"]);
+    ui.select("a.txt");
+    ui.frame(vec![egui::Event::Copy]);
+    ui.settle();
+
+    let out = ui.root.join("sub");
+    ui.go(&out);
+    ui.frame(vec![egui::Event::Paste("a.txt".to_owned())]);
+    ui.settle();
+    ui.until("the file to be extracted", |_| out.join("a.txt").exists());
+    assert_eq!(fs::read_to_string(out.join("a.txt")).unwrap(), "data");
+}
+
+#[test]
+fn custom_tags_are_created_edited_and_deleted() {
+    let (mut ui, _data) = Harness::with_store("customtag", &["a.txt"]);
+    let file = ui.root.join("a.txt");
+    let named = |app: &RilesApp, name: &str| app.tags.iter().find(|t| t.name == name).cloned();
+
+    ui.app.apply(Action::CreateTag {
+        name: "Later".to_owned(),
+        color: "#112233".to_owned(),
+    });
+    ui.until("the new tag", |app| named(app, "Later").is_some());
+    let id = named(&ui.app, "Later").unwrap().id;
+
+    ui.app.apply(Action::EditTag {
+        id: id.clone(),
+        name: "Soon".to_owned(),
+        color: "#445566".to_owned(),
+    });
+    ui.until("the new name", |app| named(app, "Soon").is_some());
+
+    ui.select("a.txt");
+    ui.app.apply(Action::SetTag {
+        id: id.clone(),
+        on: true,
+    });
+    ui.until("the tag on the file", |app| !app.tags_of(&file).is_empty());
+
+    ui.app.apply(Action::DeleteTag(id));
+    ui.until("the tag to go", |app| named(app, "Soon").is_none());
+    ui.until("the file to lose it", |app| app.tags_of(&file).is_empty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "data");
 }

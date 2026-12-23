@@ -39,7 +39,7 @@ pub fn show(view: &View, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         .id_salt((git.is_some(), tagged))
         .resizable(true)
         .striped(false)
-        .sense(Sense::click())
+        .sense(Sense::click_and_drag())
         .auto_shrink(false)
         .cell_layout(Layout::left_to_right(Align::Center))
         .column(Column::remainder().at_least(160.0).clip(true))

@@ -3,6 +3,7 @@
 use super::features;
 use super::widgets::{self, icon_at};
 use crate::app::{Action, RilesApp, pane};
+use crate::location;
 use crate::{format, icon_data, theme};
 use eframe::egui::{self, Label, RichText, Sense, TextureHandle, vec2};
 use riles_core::Entry;
@@ -60,7 +61,10 @@ fn item(app: &RilesApp, ui: &mut egui::Ui, entry: &Entry, actions: &mut Vec<Acti
         None => {
             let (rect, _) = ui.allocate_exact_size(vec2(width, 220.0), Sense::hover());
             // Windows thumbnails cover images, videos and documents alike.
-            match app.icons.for_path(&entry.path, 512) {
+            let shell = (!location::is_remote(&entry.path))
+                .then(|| app.icons.for_path(&entry.path, 512))
+                .flatten();
+            match shell {
                 Some(texture) => picture(ui, &texture, rect),
                 None => {
                     let icon = if entry.is_dir {
@@ -77,7 +81,7 @@ fn item(app: &RilesApp, ui: &mut egui::Ui, entry: &Entry, actions: &mut Vec<Acti
     ui.add(Label::new(RichText::new(&entry.name).heading()).wrap());
     ui.add_space(8.0);
     details(ui, entry);
-    if app.tags.is_empty() {
+    if app.tags.is_empty() || location::is_remote(&entry.path) {
         return;
     }
     ui.label(RichText::new("Tags").small().weak());
@@ -110,10 +114,10 @@ pub fn picture(ui: &egui::Ui, texture: &TextureHandle, rect: egui::Rect) {
 pub fn details(ui: &mut egui::Ui, entry: &Entry) {
     let size =
         (!entry.is_dir).then(|| format!("{} ({} bytes)", format::size(entry.size), entry.size));
-    let location = entry.path.parent().map(|p| p.display().to_string());
-    let created = std::fs::metadata(&entry.path)
-        .and_then(|m| m.created())
-        .ok();
+    let location = location::parent(&entry.path).map(|p| location::display(&p));
+    let created = (!location::is_remote(&entry.path))
+        .then(|| std::fs::metadata(&entry.path).ok()?.created().ok())
+        .flatten();
     for (name, value) in [
         ("Item type", Some(format::kind(entry))),
         ("Size", size),

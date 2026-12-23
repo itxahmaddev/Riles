@@ -3,6 +3,7 @@
 use super::features;
 use super::widgets::{self, highlight, icon_at, menu_item};
 use crate::app::{Action, RilesApp, pane};
+use crate::dnd::Target;
 use crate::icons::own;
 use crate::shell::Drive;
 use crate::{format, icon_data, theme};
@@ -29,6 +30,7 @@ fn widgets_list(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             for folder in app.pinned() {
                 let response = folder_card(app, ui, &folder);
                 open_folder(&response, &folder, actions);
+                app.drop_zone(ui, response.rect, Target::Folder(folder.clone()));
                 response.context_menu(|ui| {
                     if menu_item(ui, "Open in new tab", "", true) {
                         actions.push(Action::NewTabAt(folder.clone()));
@@ -49,6 +51,7 @@ fn widgets_list(app: &RilesApp, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
             for drive in drives {
                 let response = drive_card(app, ui, drive);
                 open_folder(&response, &drive.path, actions);
+                app.drop_zone(ui, response.rect, Target::Folder(drive.path.clone()));
                 response.context_menu(|ui| {
                     if menu_item(ui, "Open in new tab", "", true) {
                         actions.push(Action::NewTabAt(drive.path.clone()));

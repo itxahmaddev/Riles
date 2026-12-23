@@ -3,6 +3,7 @@
 use super::{Action, Dialog, RilesApp, pane};
 use crate::data::Request;
 use crate::jobs::{Ask, CompressRequest, ExtractRequest, ExtractTarget, GitTask, Outcome};
+use crate::location;
 use crate::tasks::Message;
 use riles_archive::{CompressOptions, ExtractHere, Level, WriteFormat};
 use riles_data::tags::Tag;
@@ -137,7 +138,9 @@ impl RilesApp {
         if !pane.is_virtual() {
             pane.git_cancel = Some(self.tasks.git_info(id, pane.current.clone(), items.clone()));
         }
-        self.tasks.read_tags(items);
+        if !location::is_remote(&pane.current) {
+            self.tasks.read_tags(items);
+        }
     }
 
     /// The tags on a file, in the order of the tag list.
@@ -448,6 +451,9 @@ impl RilesApp {
                 pane.reload(&self.tasks);
             }
         }
+        if let Some(file) = outcome.launch {
+            self.tasks.open(file);
+        }
         if let Some(folder) = outcome.open {
             self.apply(Action::NewTabAt(folder));
         }
@@ -581,6 +587,22 @@ impl RilesApp {
             Ask::Password { mut request, .. } => {
                 request.password = Some(password);
                 Some(Action::Archive(ArchiveAction::Extract(request)))
+            }
+            Ask::EntryPassword {
+                items,
+                folder,
+                launch,
+                ..
+            } => {
+                // Remembered, so the listing and later copies use it too.
+                let (archive, _) = location::in_archive(items.first()?)?;
+                Some(Action::UnlockAndExtract {
+                    archive,
+                    password,
+                    items,
+                    folder,
+                    launch,
+                })
             }
             Ask::Unreadable { mut request, .. } => {
                 request.options.unreadable = riles_archive::Unreadable::Skip;

@@ -11,6 +11,7 @@ mod navbar;
 mod sidebar;
 mod status;
 mod tab_bar;
+mod tags;
 mod toolbar;
 mod widgets;
 

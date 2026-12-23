@@ -2,11 +2,17 @@
 
 mod extras;
 pub mod pane;
+mod transfer;
 
+use crate::clipboard::Clipboard;
 use crate::data::Request;
+use crate::dnd;
 use crate::jobs::{Ask, Job};
+use crate::location;
+use crate::native;
 use crate::settings::{Layout, Settings, ThemeChoice};
 use crate::shell::{Drive, IconStore};
+use crate::shell_menu::{About, ShellMenu};
 use crate::tasks::{Message, Operation, Tasks};
 use crate::{input, theme, views};
 use eframe::egui::{self, ViewportCommand};
@@ -15,10 +21,15 @@ pub use pane::Pane;
 use riles_core::{Entry, SortKey};
 use riles_data::Store;
 use riles_data::tags::Tag;
+use riles_shell::cloud::CloudDrive;
+use riles_shell::context_menu::Pending;
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+pub use transfer::Band;
 
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
 const RESULT_REFRESH: Duration = Duration::from_millis(200);
@@ -67,8 +78,63 @@ pub enum Action {
     Cut,
     Paste,
     PasteIntoSelection,
-    /// Ctrl+V, with the text that is on the system clipboard.
-    PasteShortcut(String),
+    /// The pointer dragged the item in this row.
+    StartDrag(usize),
+    /// A right click elsewhere: the loaded shell menu no longer applies.
+    ForgetShellMenu,
+    ShellOpen(About),
+    ShellSubmenu(u32),
+    ShellInvoke(u32),
+    /// Copies items into a folder, whatever either of them is.
+    Transfer {
+        items: Vec<PathBuf>,
+        folder: PathBuf,
+    },
+    /// Asks where to put items of a server or archive.
+    CopyOut(Vec<PathBuf>),
+    RemoteNewFolder {
+        parent: PathBuf,
+        name: String,
+    },
+    RemoteRename {
+        path: PathBuf,
+        name: String,
+    },
+    RemoteDelete(Vec<PathBuf>),
+    LogIn {
+        url: String,
+        user: String,
+        password: String,
+    },
+    Unlock {
+        archive: PathBuf,
+        password: String,
+    },
+    UnlockAndExtract {
+        archive: PathBuf,
+        password: String,
+        items: Vec<PathBuf>,
+        folder: PathBuf,
+        launch: bool,
+    },
+    /// Gives up waiting for a server folder.
+    StopLoading,
+    CreateTag {
+        name: String,
+        color: String,
+    },
+    EditTag {
+        id: String,
+        name: String,
+        color: String,
+    },
+    DeleteTag(String),
+    BandStart {
+        origin: egui::Pos2,
+        keep: bool,
+    },
+    BandSelect(Vec<PathBuf>),
+    BandEnd,
     CopyPath,
     Sort(SortKey),
     SortDirection(bool),
@@ -147,6 +213,7 @@ pub enum SettingsPage {
     General,
     Appearance,
     FilesFolders,
+    Tags,
     About,
 }
 
@@ -190,6 +257,27 @@ pub enum Dialog {
         repo: PathBuf,
         branch: String,
     },
+    FtpLogin {
+        url: String,
+        user: String,
+        password: String,
+        wrong: bool,
+    },
+    ArchivePassword {
+        archive: PathBuf,
+        password: String,
+        wrong: bool,
+    },
+    ConfirmRemoteDelete(Vec<PathBuf>),
+    CopyOut {
+        items: Vec<PathBuf>,
+        destination: String,
+    },
+    /// Files dropped with the right button.
+    DropChoice {
+        paths: Vec<PathBuf>,
+        folder: PathBuf,
+    },
 }
 
 /// What the address bar is showing.
@@ -198,18 +286,6 @@ pub enum Omnibar {
     Path { fresh: bool },
     Search { fresh: bool },
     Command { text: String, fresh: bool },
-}
-
-struct Clipboard {
-    paths: Vec<PathBuf>,
-    cut: bool,
-}
-
-impl Clipboard {
-    fn as_text(&self) -> String {
-        let lines: Vec<_> = self.paths.iter().map(|p| p.to_string_lossy()).collect();
-        lines.join("\n")
-    }
 }
 
 pub struct Tab {
@@ -238,7 +314,22 @@ pub struct RilesApp {
     settings_file: Option<PathBuf>,
     applied_theme: Option<ThemeChoice>,
 
-    clipboard: Option<Clipboard>,
+    pub clipboard: Clipboard,
+    /// Cut items, faded while they are on the clipboard.
+    cut: Option<(Vec<PathBuf>, Option<u32>)>,
+    /// Items copied from a server or archive, with the clipboard's state at that time.
+    held: Option<(Vec<PathBuf>, u32)>,
+    /// The clipboard whose cut items are already being moved.
+    consumed: Option<u32>,
+    /// Clipboard and path answers still to come.
+    pub awaiting: usize,
+    pub dnd: Rc<RefCell<dnd::State>>,
+    window: Option<native::Window>,
+    /// Server or archive items being dragged.
+    inner_drag: Vec<PathBuf>,
+    pub band: Option<Band>,
+    pub shell_menu: Option<ShellMenu>,
+    shell_running: Vec<Pending<()>>,
     pub pending_operations: usize,
     pub dialog: Option<Dialog>,
     pub omnibar: Omnibar,
@@ -246,7 +337,7 @@ pub struct RilesApp {
 
     pub drives: Vec<Drive>,
     pub wsl: Vec<String>,
-    pub cloud: Vec<(&'static str, PathBuf)>,
+    pub cloud: Vec<CloudDrive>,
     /// The files Windows lists as recently used.
     pub recent: Vec<Entry>,
     /// The files opened in Riles, newest first.
@@ -263,20 +354,8 @@ pub struct RilesApp {
     pub preview: Option<(PathBuf, Option<String>)>,
 
     typed: (String, Instant),
-}
-
-/// Cloud storage folders that exist on this machine.
-fn cloud_folders() -> Vec<(&'static str, PathBuf)> {
-    let home = dirs::home_dir().unwrap_or_default();
-    [
-        ("OneDrive", std::env::var_os("OneDrive").map(PathBuf::from)),
-        ("iCloud Drive", Some(home.join("iCloudDrive"))),
-        ("Google Drive", Some(home.join("Google Drive"))),
-        ("Dropbox", Some(home.join("Dropbox"))),
-    ]
-    .into_iter()
-    .filter_map(|(name, path)| Some((name, path.filter(|p| p.is_dir())?)))
-    .collect()
+    /// egui reported text for the Ctrl+V that is still held.
+    pasted_text: bool,
 }
 
 fn default_pinned() -> Vec<PathBuf> {
@@ -300,6 +379,7 @@ impl RilesApp {
         tasks.find_drives();
         tasks.find_recent();
         tasks.find_wsl();
+        tasks.find_cloud();
         let settings = Settings::default();
         let first = Tab {
             id: tasks.next_id(),
@@ -317,14 +397,24 @@ impl RilesApp {
             settings,
             settings_file: None,
             applied_theme: None,
-            clipboard: None,
+            clipboard: Clipboard::default(),
+            cut: None,
+            held: None,
+            consumed: None,
+            awaiting: 0,
+            dnd: Rc::default(),
+            window: None,
+            inner_drag: Vec::new(),
+            band: None,
+            shell_menu: None,
+            shell_running: Vec::new(),
             pending_operations: 0,
             dialog: None,
             omnibar: Omnibar::Crumbs,
             error: None,
             drives: Vec::new(),
             wsl: Vec::new(),
-            cloud: cloud_folders(),
+            cloud: Vec::new(),
             recent: Vec::new(),
             recent_files: Vec::new(),
             pins: default_pinned(),
@@ -335,6 +425,7 @@ impl RilesApp {
             notice: None,
             preview: None,
             typed: (String::new(), Instant::now()),
+            pasted_text: false,
         }
     }
 
@@ -408,16 +499,6 @@ impl RilesApp {
         self.pins.clone()
     }
 
-    pub fn can_paste(&self) -> bool {
-        self.clipboard.is_some()
-    }
-
-    pub fn is_cut(&self, path: &Path) -> bool {
-        self.clipboard
-            .as_ref()
-            .is_some_and(|c| c.cut && c.paths.iter().any(|p| p == path))
-    }
-
     /// The name as shown, which may leave out the extension.
     pub fn display_name<'a>(&self, entry: &'a Entry) -> &'a str {
         if self.settings.show_extensions || entry.is_dir {
@@ -487,6 +568,7 @@ impl RilesApp {
     fn refresh_all(&mut self) {
         self.tasks.find_drives();
         self.tasks.find_recent();
+        self.tasks.find_cloud();
         self.icons.refresh();
         self.preview = None;
         {
@@ -510,6 +592,20 @@ impl RilesApp {
             return;
         }
         let files: Vec<_> = items.into_iter().filter(|(_, is_dir)| !is_dir).collect();
+        if files.iter().any(|(path, _)| location::is_remote(path)) {
+            let files = files.into_iter().map(|(path, _)| path).collect();
+            self.open_remote(files);
+            return;
+        }
+        // Zip and 7z files open like folders.
+        if let [(archive, _)] = files.as_slice()
+            && location::is_browsable(archive)
+        {
+            let folder = location::archive_folder(archive, "");
+            let (pane, tasks) = self.focused();
+            pane.navigate(folder, tasks);
+            return;
+        }
         if files.len() > MAX_OPEN_AT_ONCE {
             self.error = Some(format!(
                 "Select {MAX_OPEN_AT_ONCE} files or fewer to open them together"
@@ -524,33 +620,6 @@ impl RilesApp {
     fn run(&mut self, operation: Operation) {
         self.pending_operations += 1;
         self.tasks.operate(operation);
-    }
-
-    fn copy(&mut self, cut: bool) {
-        let paths = self.pane().selected_paths();
-        if paths.is_empty() {
-            return;
-        }
-        let clipboard = Clipboard { paths, cut };
-        // Also needed for Ctrl+V: egui only reports it when the system clipboard holds text.
-        self.ctx.copy_text(clipboard.as_text());
-        self.clipboard = Some(clipboard);
-    }
-
-    fn paste_into(&mut self, folder: PathBuf) {
-        if pane::is_virtual(&folder) {
-            return;
-        }
-        let Some(clipboard) = &self.clipboard else {
-            return;
-        };
-        let sources = clipboard.paths.clone();
-        if clipboard.cut {
-            self.clipboard = None;
-            self.run(Operation::Move { sources, folder });
-        } else {
-            self.run(Operation::Copy { sources, folder });
-        }
     }
 
     fn move_cursor(&mut self, to: Cursor, extend: bool) {
@@ -628,15 +697,17 @@ impl RilesApp {
             Action::Refresh => self.refresh_all(),
             Action::GoToTypedPath => {
                 let pane = self.pane();
-                if let Some(folder) = pane::typed_path(&pane.current, &pane.path_text) {
-                    // A path to a file opens it.
-                    if folder.is_file() {
-                        self.open_file(folder);
+                let text = pane.path_text.trim().trim_matches('"').to_owned();
+                if location::is_ftp(Path::new(&text)) {
+                    self.go_to_server(&text);
+                } else if let Some(folder) = pane::typed_path(&pane.current, &pane.path_text) {
+                    if pane::is_virtual(&folder) {
+                        let (pane, tasks) = self.focused();
+                        pane.navigate(folder, tasks);
                     } else {
-                        {
-                            let (pane, tasks) = self.focused();
-                            pane.navigate(folder, tasks)
-                        };
+                        // It may be a file, or lead into an archive.
+                        self.awaiting += 1;
+                        self.tasks.resolve(folder);
                     }
                 }
                 let pane = self.pane_mut();
@@ -645,6 +716,7 @@ impl RilesApp {
             }
             Action::Click { row, ctrl, shift } => self.pane_mut().click(row, ctrl, shift),
             Action::ContextSelect(row) => {
+                self.shell_menu = None;
                 let pane = self.pane_mut();
                 if !pane.selection.contains(&pane.entry(row).path) {
                     pane.click(row, false, false);
@@ -666,7 +738,7 @@ impl RilesApp {
                 }
             }
             Action::Reveal(path) => {
-                if let Some(parent) = path.parent() {
+                if let Some(parent) = location::parent(&path) {
                     let (pane, tasks) = self.focused();
                     if parent == pane.current {
                         pane.select_when_listed = vec![path.clone()];
@@ -675,7 +747,7 @@ impl RilesApp {
                             pane.select_when_listed = vec![path];
                         }
                     } else {
-                        pane.navigate(parent.to_path_buf(), tasks);
+                        pane.navigate(parent, tasks);
                         pane.select_when_listed = vec![path];
                     }
                 }
@@ -687,6 +759,10 @@ impl RilesApp {
                     .next()
                     .map(|entry| (entry.path.clone(), entry.name.clone()));
                 if let Some((path, name)) = first {
+                    if location::in_archive(&path).is_some() {
+                        self.error = Some("Items in an archive cannot be renamed".to_owned());
+                        return;
+                    }
                     self.dialog = Some(Dialog::Rename {
                         path,
                         name,
@@ -695,7 +771,7 @@ impl RilesApp {
                 }
             }
             Action::AskNewFolder => {
-                if !self.pane().is_virtual() {
+                if !self.pane().is_virtual() || location::is_ftp(&self.pane().current) {
                     self.dialog = Some(Dialog::NewFolder {
                         name: "New folder".to_owned(),
                         fresh: true,
@@ -714,15 +790,7 @@ impl RilesApp {
                 let entry = self.pane().selected().next().cloned();
                 self.dialog = entry.map(Dialog::Properties);
             }
-            Action::Trash => {
-                let paths = self.pane().selected_paths();
-                if paths.is_empty() {
-                } else if self.settings.confirm_delete {
-                    self.dialog = Some(Dialog::ConfirmDelete(paths));
-                } else {
-                    self.run(Operation::Trash(paths));
-                }
-            }
+            Action::Trash => self.trash(self.pane().selected_paths()),
             Action::Copy => self.copy(false),
             Action::Cut => self.copy(true),
             Action::Paste => self.paste_into(self.pane().current.clone()),
@@ -732,27 +800,71 @@ impl RilesApp {
                     self.paste_into(folder);
                 }
             }
-            Action::PasteShortcut(text) => {
-                // If something else was copied since, pasting our files would be a surprise.
-                let ours = self
-                    .clipboard
-                    .as_ref()
-                    .is_some_and(|c| c.as_text().trim_end() == text.trim_end());
-                if ours {
-                    self.apply(Action::Paste);
+            Action::CopyPath => self.copy_path(),
+            Action::StartDrag(row) => self.start_drag(row),
+            Action::ForgetShellMenu => self.shell_menu = None,
+            Action::ShellOpen(about) => self.open_shell_menu(about),
+            Action::ShellSubmenu(id) => {
+                if let Some(menu) = &mut self.shell_menu {
+                    menu.load_submenu(id);
                 }
             }
-            Action::CopyPath => {
-                let pane = self.pane();
-                let mut paths = pane.selected_paths();
-                if paths.is_empty() && !pane.is_virtual() {
-                    paths.push(pane.current.clone());
-                }
-                if !paths.is_empty() {
-                    let clipboard = Clipboard { paths, cut: false };
-                    self.ctx.copy_text(clipboard.as_text());
+            Action::ShellInvoke(id) => self.invoke_shell(id),
+            Action::Transfer { items, folder } => self.transfer(items, folder),
+            Action::CopyOut(items) => self.ask_copy_out(items),
+            Action::RemoteNewFolder { parent, name } => {
+                let job = self.tasks.remote_new_folder(parent, name);
+                self.jobs.push(job);
+            }
+            Action::RemoteRename { path, name } => {
+                let job = self.tasks.remote_rename(path, name);
+                self.jobs.push(job);
+            }
+            Action::RemoteDelete(items) => {
+                let job = self.tasks.remote_delete(items);
+                self.jobs.push(job);
+            }
+            Action::LogIn {
+                url,
+                user,
+                password,
+            } => self.log_in(&url, user, password),
+            Action::Unlock { archive, password } => self.unlock(archive, password),
+            Action::UnlockAndExtract {
+                archive,
+                password,
+                items,
+                folder,
+                launch,
+            } => {
+                self.tasks.remote.set_password(archive, password);
+                let job = self.tasks.extract_entries(items, folder, launch);
+                self.jobs.push(job);
+            }
+            Action::StopLoading => {
+                let pane = self.pane_mut();
+                pane.stop_loading();
+                if pane.loading {
+                    pane.loading = false;
+                    // A late answer must not replace this.
+                    pane.listing_id = 0;
+                    pane.list_error = Some("Stopped. Press F5 to try again.".to_owned());
                 }
             }
+            Action::CreateTag { name, color } => self.create_tag(&name, color),
+            Action::EditTag { id, name, color } => self.edit_tag(id, &name, color),
+            Action::DeleteTag(id) => self.tasks.data(Request::DeleteTag(id)),
+            Action::BandStart { origin, keep } => {
+                let base = if keep {
+                    self.pane().selected_paths()
+                } else {
+                    self.pane_mut().selection.clear();
+                    Vec::new()
+                };
+                self.band = Some(Band { origin, base });
+            }
+            Action::BandSelect(paths) => self.pane_mut().selection.set(paths),
+            Action::BandEnd => self.band = None,
             Action::Sort(key) => {
                 let pane = self.pane_mut();
                 pane.view_request = 0;
@@ -1083,7 +1195,11 @@ impl RilesApp {
                 created,
                 errors,
                 changes,
+                cut,
             } => {
+                if let Some(sequence) = cut {
+                    self.moved_cut(sequence, errors.is_empty());
+                }
                 if !changes.is_empty() {
                     self.tasks.data(Request::Changed(changes));
                 }
@@ -1125,6 +1241,30 @@ impl RilesApp {
                 }
             }
             Message::Error(error) => self.error = Some(error),
+            Message::ClipboardWritten(result) => {
+                self.awaiting -= 1;
+                self.written(result);
+            }
+            Message::ClipboardFiles { folder, result } => {
+                self.awaiting -= 1;
+                self.pasted(folder, result);
+            }
+            Message::ClipboardCleared(result) => {
+                self.awaiting -= 1;
+                if let Err(error) = result {
+                    self.error = Some(format!("Cannot clear the clipboard: {error}"));
+                }
+            }
+            Message::Cloud(cloud) => self.cloud = cloud,
+            Message::Locked { id, locked } => self.locked(id, locked),
+            Message::OpenFile(file) => {
+                self.awaiting -= 1;
+                self.open_file(file);
+            }
+            Message::Typed(folder) => {
+                self.awaiting -= 1;
+                self.apply(Action::Navigate(folder));
+            }
             other => self.handle_extra(other),
         }
     }
@@ -1138,7 +1278,9 @@ impl RilesApp {
         let file = {
             let mut selected = self.pane().selected();
             match (selected.next(), selected.next()) {
-                (Some(entry), None) if !entry.is_dir => Some(entry.path.clone()),
+                (Some(entry), None) if !entry.is_dir && !location::is_remote(&entry.path) => {
+                    Some(entry.path.clone())
+                }
                 _ => None,
             }
         };
@@ -1160,6 +1302,7 @@ impl RilesApp {
             self.handle(message);
         }
         self.icons.poll(&self.ctx);
+        self.update_shell();
         self.next_question();
         let now = Instant::now();
         let mut wake: Option<Duration> = None;
@@ -1200,8 +1343,27 @@ impl RilesApp {
         }
         // Keys are read before any widget runs, while a text field that is about to lose focus
         // (on Enter or Escape) still has it.
-        let mut actions = input::shortcuts(ui.ctx(), self.dialog.is_some());
+        let mut actions = input::shortcuts(ui.ctx(), self.dialog.is_some(), &mut self.pasted_text);
+        {
+            let mut state = self.dnd.borrow_mut();
+            state.zones.clear();
+        }
         views::show(self, ui, &mut actions);
+        let blocked = self.dialog.is_some();
+        let hover = {
+            let mut state = self.dnd.borrow_mut();
+            state.blocked = blocked;
+            state.hover
+        };
+        if let Some(rect) = hover {
+            let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drop"));
+            ui.ctx().layer_painter(layer).rect_stroke(
+                rect,
+                4.0,
+                egui::Stroke::new(2.0, theme::colors(ui.visuals()).accent),
+                egui::StrokeKind::Inside,
+            );
+        }
         for action in actions {
             // Rows can change between actions, so ignore ones that no longer exist.
             let stale = matches!(
@@ -1213,6 +1375,7 @@ impl RilesApp {
                 self.apply(action);
             }
         }
+        self.inner_drag(ui.ctx());
         self.update_preview();
         self.save_settings();
     }

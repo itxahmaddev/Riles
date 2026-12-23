@@ -2,6 +2,8 @@
 
 use crate::app::{Action, ArchiveAction, CompressForm, Dialog, ExtractForm, GitAction, RilesApp};
 use crate::jobs::{Ask, CompressRequest, ExtractRequest, ExtractTarget};
+use crate::location;
+use crate::tasks::Operation;
 use eframe::egui::{self, Key, TextEdit, Ui};
 use riles_archive::{CompressOptions, Level, WriteFormat};
 use riles_git::Changes;
@@ -119,6 +121,124 @@ pub fn show(app: &mut RilesApp, ctx: &egui::Context, actions: &mut Vec<Action>) 
                     }))
                 } else {
                     close_if(cancel)
+                }
+            }
+            Dialog::FtpLogin {
+                url,
+                user,
+                password,
+                wrong,
+            } => {
+                ui.heading("Sign in");
+                ui.label(url.as_str());
+                if *wrong {
+                    let error = ui.visuals().error_fg_color;
+                    ui.colored_label(error, "The server did not accept that login.");
+                }
+                if url.starts_with("ftp://") {
+                    ui.weak("Plain FTP sends the password unencrypted.");
+                }
+                ui.label("User name");
+                ui.add(TextEdit::singleline(user).desired_width(f32::INFINITY));
+                ui.label("Password");
+                password_box(ui, password);
+                let anonymous = ui.button("Sign in anonymously").clicked();
+                let (ok, cancel) = buttons(ui, "Sign in", !user.is_empty());
+                if ok || anonymous {
+                    finish(Action::LogIn {
+                        url: url.clone(),
+                        user: if anonymous {
+                            String::new()
+                        } else {
+                            user.clone()
+                        },
+                        password: std::mem::take(password),
+                    })
+                } else {
+                    close_if(cancel)
+                }
+            }
+            Dialog::ArchivePassword {
+                archive,
+                password,
+                wrong,
+            } => {
+                ui.heading("Password needed");
+                ui.label(archive.display().to_string());
+                if *wrong {
+                    let error = ui.visuals().error_fg_color;
+                    ui.colored_label(error, "That password did not work.");
+                }
+                password_box(ui, password);
+                let (ok, cancel) = buttons(ui, "Open", !password.is_empty());
+                if ok {
+                    finish(Action::Unlock {
+                        archive: archive.clone(),
+                        password: std::mem::take(password),
+                    })
+                } else {
+                    close_if(cancel)
+                }
+            }
+            Dialog::ConfirmRemoteDelete(items) => {
+                ui.heading("Delete from the server");
+                let what = match items.as_slice() {
+                    [one] => location::name(one),
+                    many => format!("{} items", many.len()),
+                };
+                ui.label(format!(
+                    "Permanently delete {what}? A server has no Recycle Bin, so this cannot be \
+                     undone."
+                ));
+                // Enter must not confirm a delete that cannot be taken back.
+                ui.add_space(8.0);
+                let (ok, cancel) = ui
+                    .horizontal(|ui| (ui.button("Delete").clicked(), ui.button("Cancel").clicked()))
+                    .inner;
+                if ok {
+                    finish(Action::RemoteDelete(items.clone()))
+                } else {
+                    close_if(cancel)
+                }
+            }
+            Dialog::CopyOut { items, destination } => {
+                ui.heading("Copy to a folder");
+                ui.add(TextEdit::singleline(destination).desired_width(f32::INFINITY));
+                ui.weak("Existing items are kept; new ones get a number.");
+                let folder = std::path::PathBuf::from(destination.trim());
+                let (ok, cancel) = buttons(ui, "Copy", folder.is_absolute());
+                if ok {
+                    finish(Action::Transfer {
+                        items: items.clone(),
+                        folder,
+                    })
+                } else {
+                    close_if(cancel)
+                }
+            }
+            Dialog::DropChoice { paths, folder } => {
+                ui.heading("Dropped files");
+                ui.label(folder.display().to_string());
+                let mut chosen = None;
+                ui.horizontal(|ui| {
+                    if ui.button("Copy here").clicked() {
+                        chosen = Some(Action::Transfer {
+                            items: paths.clone(),
+                            folder: folder.clone(),
+                        });
+                    }
+                    if ui.button("Move here").clicked() {
+                        chosen = Some(Action::Run(Operation::Move {
+                            sources: paths.clone(),
+                            folder: folder.clone(),
+                            cut: None,
+                        }));
+                    }
+                });
+                let cancel = ui.button("Cancel").clicked();
+                match chosen {
+                    Some(action) => finish(action),
+                    None => close_if(cancel),
                 }
             }
             // Drawn elsewhere.
@@ -258,6 +378,17 @@ fn question(ui: &mut Ui, ask: &Ask, text: &mut String) -> Answer {
             ui.add(field).request_focus();
             ("Extract", !text.is_empty())
         }
+        Ask::EntryPassword { wrong, .. } => {
+            ui.heading("Password needed");
+            if *wrong {
+                ui.colored_label(ui.visuals().error_fg_color, "That password did not work.");
+            }
+            let field = TextEdit::singleline(text)
+                .password(true)
+                .desired_width(f32::INFINITY);
+            ui.add(field).request_focus();
+            ("Extract", !text.is_empty())
+        }
         Ask::Unreadable { skipped, .. } => {
             ui.heading("Some items cannot be read");
             for path in skipped.iter().take(8) {
@@ -274,6 +405,17 @@ fn question(ui: &mut Ui, ask: &Ask, text: &mut String) -> Answer {
         return close_if(cancel);
     }
     let ask = match ask {
+        Ask::EntryPassword {
+            items,
+            folder,
+            launch,
+            wrong,
+        } => Ask::EntryPassword {
+            items: items.clone(),
+            folder: folder.clone(),
+            launch: *launch,
+            wrong: *wrong,
+        },
         Ask::Password { request, wrong } => Ask::Password {
             request: request.clone(),
             wrong: *wrong,

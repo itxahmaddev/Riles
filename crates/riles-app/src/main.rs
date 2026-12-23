@@ -4,23 +4,30 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod clipboard;
 mod commands;
 mod data;
+mod dnd;
 mod format;
 mod git;
 mod icon_data;
 mod icons;
 mod input;
 mod jobs;
+mod location;
+mod native;
 mod recycle;
+mod remote;
 mod selection;
 mod settings;
 mod shell;
+mod shell_menu;
 mod tasks;
 mod theme;
 mod views;
 
 use eframe::egui;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::path::PathBuf;
 
 fn window_icon() -> egui::IconData {
@@ -38,15 +45,17 @@ fn window_icon() -> egui::IconData {
 
 fn main() -> eframe::Result {
     // `riles <folder>` starts in that folder, otherwise on the Home page.
-    let start = std::env::args_os()
-        .nth(1)
-        .map(PathBuf::from)
-        .map_or_else(app::pane::home, |start| {
-            std::path::absolute(&start).unwrap_or(start)
-        });
+    let mut start = std::env::args_os().nth(1).map(PathBuf::from);
+    // An FTP address is connected to once the window is there.
+    let server = start.take_if(|start| location::is_ftp(start));
+    let start = start.map_or_else(app::pane::home, |start| {
+        std::path::absolute(&start).unwrap_or(start)
+    });
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            // Riles registers a drop target of its own.
+            .with_drag_and_drop(false)
             .with_title("Riles")
             .with_inner_size([1100.0, 700.0])
             .with_min_inner_size([720.0, 420.0])
@@ -68,6 +77,14 @@ fn main() -> eframe::Result {
             match riles_data::Store::open_default() {
                 Ok(store) => app.use_store(store),
                 Err(error) => app.error = Some(format!("Riles cannot save its data: {error}")),
+            }
+            if let Ok(handle) = cc.window_handle()
+                && let RawWindowHandle::Win32(handle) = handle.as_raw()
+            {
+                app.use_window(handle.hwnd.get());
+            }
+            if let Some(server) = server {
+                app.go_to_server(&server.to_string_lossy());
             }
             Ok(Box::new(app))
         }),

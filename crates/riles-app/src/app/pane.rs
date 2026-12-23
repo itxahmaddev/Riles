@@ -2,6 +2,7 @@
 
 use crate::data::Request;
 use crate::git::RepoInfo;
+use crate::location;
 use crate::selection::Selection;
 use crate::settings::Layout;
 use crate::tasks::Tasks;
@@ -38,7 +39,7 @@ pub fn tag_name(path: &Path) -> Option<&str> {
 
 /// Views that are not folders on disk: nothing can be created or pasted in them.
 pub fn is_virtual(path: &Path) -> bool {
-    is_home(path) || tag_name(path).is_some()
+    is_home(path) || tag_name(path).is_some() || location::is_remote(path)
 }
 
 /// The name shown on tabs, breadcrumbs and column headers.
@@ -49,17 +50,14 @@ pub fn title(path: &Path) -> String {
     if let Some(name) = tag_name(path) {
         return format!("Tag: {name}");
     }
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    )
+    location::name(path)
 }
 
 pub fn display_path(path: &Path) -> String {
     if is_home(path) {
         "Home".to_owned()
     } else {
-        path.display().to_string()
+        location::display(path)
     }
 }
 
@@ -72,7 +70,7 @@ pub fn typed_path(current: &Path, text: &str) -> Option<PathBuf> {
     if text.eq_ignore_ascii_case("home") && is_home(current) {
         return Some(home());
     }
-    if tag_name(Path::new(text)).is_some() {
+    if tag_name(Path::new(text)).is_some() || location::is_ftp(Path::new(text)) {
         return Some(PathBuf::from(text));
     }
     // "C:" alone means "the current folder on C", which is never what the user wants here.
@@ -114,6 +112,8 @@ pub struct Pane {
     pub listing_id: u64,
     pub loading: bool,
     pub list_error: Option<String>,
+    /// Stops the listing of a server folder.
+    pub list_cancel: Option<riles_ftp::CancelToken>,
 
     pub search_text: String,
     pub search: Option<Search>,
@@ -161,6 +161,7 @@ impl Pane {
             listing_id: 0,
             loading: false,
             list_error: None,
+            list_cancel: None,
             search_text: String::new(),
             search: None,
             search_due: None,
@@ -304,6 +305,18 @@ impl Pane {
             return;
         }
         self.loading = true;
+        self.stop_loading();
+        if location::is_remote(&self.current) {
+            let cancel = riles_ftp::CancelToken::new();
+            self.list_cancel = Some(cancel.clone());
+            tasks.list_remote(
+                self.listing_id,
+                self.current.clone(),
+                (self.sort_key, self.ascending),
+                cancel,
+            );
+            return;
+        }
         if let Some(name) = tag_name(&self.current) {
             tasks.data(Request::ListTag {
                 id: self.listing_id,
@@ -319,9 +332,16 @@ impl Pane {
         );
     }
 
+    pub fn stop_loading(&mut self) {
+        if let Some(cancel) = self.list_cancel.take() {
+            cancel.cancel();
+        }
+    }
+
     /// Shows `folder` without touching the history.
     pub fn show_folder(&mut self, folder: PathBuf, tasks: &Tasks) {
         self.end_search();
+        self.stop_loading();
         self.search_text.clear();
         self.filter = None;
         self.path_text = display_path(&folder);
@@ -362,7 +382,7 @@ impl Pane {
         } else {
             self.back.push(left.clone());
         }
-        let child = left.parent() == Some(folder.as_path());
+        let child = location::parent(&left).as_deref() == Some(folder.as_path());
         self.show_folder(folder, tasks);
         if child {
             self.select_when_listed = vec![left];
@@ -379,10 +399,9 @@ impl Pane {
             return;
         }
         let child = self.current.clone();
-        let parent = child
-            .parent()
+        let parent = location::parent(&child)
             .filter(|p| !p.as_os_str().is_empty())
-            .map_or_else(home, Path::to_path_buf);
+            .unwrap_or_else(home);
         self.navigate(parent, tasks);
         self.select_when_listed = vec![child];
     }
@@ -405,6 +424,10 @@ impl Pane {
             let folder = tag_folder(name.trim());
             self.search_text.clear();
             self.navigate(folder, tasks);
+            return;
+        }
+        // Search walks the file system; the filter box still works here.
+        if location::is_remote(&self.current) {
             return;
         }
         if self.is_virtual() {
